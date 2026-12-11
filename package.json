@@ -1,0 +1,23 @@
+{
+  "name": "tilori-agy",
+  "version": "0.1.0",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "bun": ">=1.2.0"
+  },
+  "scripts": {
+    "build": "bun --no-env-file --config=/dev/null scripts/build.ts",
+    "typecheck": "bun --no-env-file --config=/dev/null node_modules/typescript/bin/tsc --noEmit",
+    "test": "bun test tests/",
+    "check": "bun run typecheck && bun run build && bun run test"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.27.1"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.3.10",
+    "typescript": "^5.8.3"
+  }
+}

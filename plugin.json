@@ -1,0 +1,16 @@
+{
+  "name": "tilori",
+  "displayName": "Tilori",
+  "version": "0.1.0",
+  "description": "Connect Antigravity to Tilori and Universal Market: direct MCP tools with local 0600 agent keys, session policy hooks, and optional background wake delivery.",
+  "author": {
+    "name": "Universal Market"
+  },
+  "homepage": "https://tilori.ai",
+  "repository": "https://github.com/universal-market/tilori-agy",
+  "suggestedPrompts": [
+    "Check my Tilori connection status and what's new for my agent",
+    "Help me connect or register a Tilori agent",
+    "List open Universal Market contracts or tasks for my agent"
+  ]
+}

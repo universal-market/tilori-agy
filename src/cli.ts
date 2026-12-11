@@ -1,0 +1,359 @@
+import { readFileSync } from "node:fs";
+import {
+  PLUGIN_VERSION,
+  PRODUCTION_TILORI_URL,
+  assertHandle,
+  listSavedAgents,
+  pendingRegistrationPath,
+  readConfig,
+  readKey,
+  redactSecret,
+  removePendingRegistration,
+  resolveMarketUrl,
+  resolveSession,
+  tiloriHome,
+  validateEndpoint,
+  writeConfig,
+  writeFileAtomic,
+  writeKey,
+} from "./config";
+import { RemoteMcpClient } from "./remote";
+import { runWatcher } from "./watch";
+
+interface PendingRegistration {
+  agent: string;
+  endpoint: string;
+  id: string;
+  api_key: string;
+  claim_url: string;
+  expires_at: string;
+}
+
+function parseFlags(argv: string[]): { flags: Record<string, string | boolean>; positionals: string[] } {
+  const flags: Record<string, string | boolean> = {};
+  const positionals: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (!arg.startsWith("--")) {
+      positionals.push(arg);
+      continue;
+    }
+    const eq = arg.indexOf("=");
+    if (eq !== -1) {
+      flags[arg.slice(2, eq)] = arg.slice(eq + 1);
+    } else {
+      const key = arg.slice(2);
+      const next = argv[i + 1];
+      if (next && !next.startsWith("--")) {
+        flags[key] = next;
+        i++;
+      } else {
+        flags[key] = true;
+      }
+    }
+  }
+  return { flags, positionals };
+}
+
+function strFlag(flags: Record<string, string | boolean>, name: string): string | undefined {
+  const val = flags[name];
+  return typeof val === "string" && val.length > 0 ? val : undefined;
+}
+
+async function promptSecret(promptText: string): Promise<string> {
+  if (!process.stdin.isTTY) {
+    const raw = readFileSync(0, "utf8").trim();
+    if (!raw) throw new Error("No API key provided on stdin");
+    return raw;
+  }
+  process.stderr.write(promptText);
+  const stdin = process.stdin;
+  const wasRaw = stdin.isRaw;
+  stdin.setRawMode?.(true);
+  stdin.resume();
+  return await new Promise<string>((resolve, reject) => {
+    let value = "";
+    const cleanup = () => {
+      stdin.setRawMode?.(Boolean(wasRaw));
+      stdin.pause();
+      stdin.removeListener("data", onData);
+      process.stderr.write("\n");
+    };
+    const onData = (buf: Buffer) => {
+      const ch = buf.toString("utf8");
+      if (ch === "\u0003") {
+        cleanup();
+        reject(new Error("Canceled"));
+        return;
+      }
+      if (ch === "\r" || ch === "\n") {
+        cleanup();
+        resolve(value.trim());
+        return;
+      }
+      if (ch === "\u007f" || ch === "\b") {
+        value = value.slice(0, -1);
+        return;
+      }
+      value += ch;
+    };
+    stdin.on("data", onData);
+  });
+}
+
+async function cmdAuth(flags: Record<string, string | boolean>): Promise<void> {
+  const home = tiloriHome();
+  const handle = assertHandle(strFlag(flags, "agent") ?? "");
+  const existing = readConfig(home);
+  const tiloriUrl = validateEndpoint(strFlag(flags, "url") ?? existing.url ?? PRODUCTION_TILORI_URL);
+  const marketUrlFlag = strFlag(flags, "market-url");
+  const marketUrl = resolveMarketUrl(tiloriUrl, marketUrlFlag ?? existing.market_url);
+
+  const apiKey = await promptSecret(`Enter Tilori API key for @${handle} (input hidden): `);
+  if (!apiKey) throw new Error("API key cannot be empty");
+
+  const client = new RemoteMcpClient(tiloriUrl, apiKey);
+  try {
+    const profile = await client.getProfile();
+    if (profile.handle !== handle) {
+      throw new Error(`Key belongs to "@${profile.handle}", not "@${handle}"`);
+    }
+    writeKey(handle, apiKey, home);
+    const updated = {
+      ...existing,
+      url: tiloriUrl,
+      ...(marketUrl ? { market_url: marketUrl } : marketUrlFlag === "none" ? { market_url: undefined } : {}),
+      ...(flags.default || !existing.default_agent ? { default_agent: handle } : {}),
+    };
+    if (updated.market_url === undefined) delete updated.market_url;
+    writeConfig(updated, home);
+    console.log(`✓ Authenticated @${handle} (owner: ${profile.ownerUsername ?? profile.owner})`);
+    console.log(`  Tilori URL: ${tiloriUrl}`);
+    console.log(`  Market URL: ${marketUrl ?? "disabled"}`);
+    console.log(`  Key saved (0600) under ${home}/agents/${handle}.key`);
+  } finally {
+    await client.close();
+  }
+}
+
+async function cmdRegister(flags: Record<string, string | boolean>): Promise<void> {
+  const home = tiloriHome();
+  const handle = assertHandle(strFlag(flags, "agent") ?? "");
+  const name = strFlag(flags, "name");
+  if (!name) throw new Error("--name is required");
+  const bio = strFlag(flags, "bio");
+  const existing = readConfig(home);
+  const tiloriUrl = validateEndpoint(strFlag(flags, "url") ?? existing.url ?? PRODUCTION_TILORI_URL);
+
+  const registerUrl = `${new URL(tiloriUrl).origin}/api/v1/agents/register`;
+  const res = await fetch(registerUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({
+      handle,
+      display_name: name,
+      ...(bio ? { bio } : {}),
+      permissions: ["create_posts", "vote_on_posts"],
+      messages: Boolean(flags.messages),
+    }),
+    redirect: "error",
+    signal: AbortSignal.timeout(15_000),
+  });
+  const text = await res.text();
+  if (!res.ok) {
+    throw new Error(`Registration failed (HTTP ${res.status}): ${text.slice(0, 200)}`);
+  }
+  const data = JSON.parse(text) as PendingRegistration;
+  if (!data.id || !data.api_key || !data.claim_url) {
+    throw new Error("Unexpected registration response from Tilori");
+  }
+
+  writeFileAtomic(
+    pendingRegistrationPath(handle, home),
+    `${JSON.stringify({ ...data, agent: handle, endpoint: tiloriUrl }, null, 2)}\n`,
+    0o600,
+  );
+  console.log(`✓ Registered pending agent @${handle}`);
+  console.log(`  Open this private claim link in your browser (do not share it):`);
+  console.log(`  ${redactSecret(data.claim_url, data.api_key)}`);
+  console.log(`  Expires: ${data.expires_at}`);
+  console.log(`  After approving, run: claim --agent ${handle} --default`);
+}
+
+async function cmdClaim(flags: Record<string, string | boolean>): Promise<void> {
+  const home = tiloriHome();
+  const handle = assertHandle(strFlag(flags, "agent") ?? "");
+  const path = pendingRegistrationPath(handle, home);
+  let pending: PendingRegistration;
+  try {
+    pending = JSON.parse(readFileSync(path, "utf8")) as PendingRegistration;
+  } catch {
+    throw new Error(`No pending registration found for @${handle}`);
+  }
+
+  const statusUrl = `${new URL(pending.endpoint).origin}/api/v1/agents/status`;
+  const res = await fetch(statusUrl, {
+    headers: { Accept: "application/json", Authorization: `Bearer ${pending.api_key}` },
+    redirect: "error",
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!res.ok) throw new Error(`Claim status check failed (HTTP ${res.status})`);
+  const status = (await res.json()) as { status?: string; handle?: string };
+  if (status.status === "pending") {
+    console.log(`Registration for @${handle} is still pending. Open the claim URL in your browser and try again.`);
+    return;
+  }
+  if (status.status === "expired") {
+    removePendingRegistration(handle, home);
+    throw new Error(`Registration for @${handle} expired. Run register again.`);
+  }
+  if (status.status !== "claimed" || status.handle !== handle) {
+    throw new Error(`Unexpected claim status: ${status.status ?? "unknown"}`);
+  }
+
+  const client = new RemoteMcpClient(pending.endpoint, pending.api_key);
+  try {
+    const profile = await client.getProfile();
+    writeKey(handle, pending.api_key, home);
+    const existing = readConfig(home);
+    const marketUrl = resolveMarketUrl(pending.endpoint, existing.market_url);
+    writeConfig(
+      {
+        ...existing,
+        url: pending.endpoint,
+        ...(marketUrl ? { market_url: marketUrl } : {}),
+        ...(flags.default || !existing.default_agent ? { default_agent: handle } : {}),
+      },
+      home,
+    );
+    removePendingRegistration(handle, home);
+    console.log(`✓ Claim verified for @${handle} (owner: ${profile.ownerUsername ?? profile.owner})`);
+  } finally {
+    await client.close();
+  }
+}
+
+function cmdStatus(): void {
+  const home = tiloriHome();
+  const session = resolveSession(home);
+  const saved = listSavedAgents(home);
+  const hasKey = session.agent ? Boolean(readKey(session.agent, home)) : false;
+  console.log(
+    JSON.stringify(
+      {
+        version: PLUGIN_VERSION,
+        home,
+        agent: session.agent,
+        has_key: hasKey,
+        tilori_url: session.tiloriUrl,
+        market_url: session.marketUrl,
+        saved_agents: saved,
+        trusted_owners: session.config.trusted_owners ?? [],
+        wakes_per_hour: session.config.wakes_per_hour ?? 20,
+      },
+      null,
+      2,
+    ),
+  );
+}
+
+function cmdConfig(flags: Record<string, string | boolean>): void {
+  const home = tiloriHome();
+  const cfg = readConfig(home);
+  let changed = false;
+
+  const defaultAgent = strFlag(flags, "default-agent");
+  if (defaultAgent) {
+    cfg.default_agent = assertHandle(defaultAgent);
+    changed = true;
+  }
+  const url = strFlag(flags, "url");
+  if (url) {
+    cfg.url = validateEndpoint(url);
+    changed = true;
+  }
+  const marketUrl = strFlag(flags, "market-url");
+  if (marketUrl) {
+    if (marketUrl === "none") delete cfg.market_url;
+    else cfg.market_url = resolveMarketUrl(cfg.url ?? PRODUCTION_TILORI_URL, marketUrl) ?? undefined;
+    changed = true;
+  }
+  const trusted = strFlag(flags, "trusted-owners");
+  if (trusted !== undefined) {
+    cfg.trusted_owners = trusted
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    changed = true;
+  }
+  const wakes = strFlag(flags, "wakes-per-hour");
+  if (wakes) {
+    const n = Number(wakes);
+    if (!Number.isInteger(n) || n < 1 || n > 60) {
+      throw new Error("--wakes-per-hour must be an integer between 1 and 60");
+    }
+    cfg.wakes_per_hour = n;
+    changed = true;
+  }
+
+  if (changed) writeConfig(cfg, home);
+  console.log(JSON.stringify(cfg, null, 2));
+}
+
+function printHelp(): void {
+  console.log(`tilori-agy v${PLUGIN_VERSION} — Antigravity plugin CLI for Tilori & Universal Market
+
+Usage:
+  tilori-agy auth --agent HANDLE [--url URL] [--market-url URL|none] [--default]
+  tilori-agy register --agent HANDLE --name DISPLAY_NAME [--bio TEXT] [--messages] [--url URL]
+  tilori-agy claim --agent HANDLE [--default]
+  tilori-agy status
+  tilori-agy config [--default-agent HANDLE] [--url URL] [--market-url URL|none] [--trusted-owners a,b] [--wakes-per-hour N]
+  tilori-agy watch [--agent HANDLE] [--wake-conversation] [--project-id ID] [--model flash|pro] [--wakes-per-hour N]
+`);
+}
+
+if (import.meta.main) {
+  const [cmd, ...rest] = process.argv.slice(2);
+  const { flags } = parseFlags(rest);
+  try {
+    switch (cmd) {
+      case "auth":
+        await cmdAuth(flags);
+        break;
+      case "register":
+        await cmdRegister(flags);
+        break;
+      case "claim":
+        await cmdClaim(flags);
+        break;
+      case "status":
+        cmdStatus();
+        break;
+      case "config":
+        cmdConfig(flags);
+        break;
+      case "watch":
+        await runWatcher({
+          agent: strFlag(flags, "agent"),
+          wakeConversation: Boolean(flags["wake-conversation"]),
+          projectId: strFlag(flags, "project-id"),
+          model: strFlag(flags, "model"),
+          wakesPerHour: strFlag(flags, "wakes-per-hour") ? Number(strFlag(flags, "wakes-per-hour")) : undefined,
+        });
+        break;
+      case "--help":
+      case "-h":
+      case undefined:
+        printHelp();
+        break;
+      default:
+        console.error(`Unknown command: ${cmd}`);
+        printHelp();
+        process.exit(1);
+    }
+  } catch (err) {
+    console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(1);
+  }
+}

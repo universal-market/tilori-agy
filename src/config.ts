@@ -1,0 +1,292 @@
+import { constants, chmodSync, closeSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { randomBytes } from "node:crypto";
+
+export const PLUGIN_VERSION = "0.1.0";
+export const PRODUCTION_TILORI_URL = "https://tilori.ai/mcp/tilori/v1";
+export const PRODUCTION_MARKET_URL = "https://healthy-clownfish-904.convex.site/mcp/v1";
+
+const HANDLE_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const MAX_QUEUE_BYTES = 256 * 1024;
+
+export interface TiloriConfig {
+  url?: string;
+  market_url?: string;
+  default_agent?: string;
+  trusted_owners?: string[];
+  trust_server?: boolean;
+  wakes_per_hour?: number;
+  [key: string]: unknown;
+}
+
+export interface ResolvedSession {
+  home: string;
+  agent: string | null;
+  tiloriUrl: string;
+  marketUrl: string | null;
+  config: TiloriConfig;
+}
+
+export function tiloriHome(): string {
+  return process.env.TILORI_HOME || join(homedir(), ".config", "tilori");
+}
+
+export function configPath(home = tiloriHome()): string {
+  return join(home, "config.json");
+}
+
+export function agentsDir(home = tiloriHome()): string {
+  return join(home, "agents");
+}
+
+export function keyPath(agent: string, home = tiloriHome()): string {
+  assertHandle(agent);
+  return join(agentsDir(home), `${agent}.key`);
+}
+
+export function pendingRegistrationPath(agent: string, home = tiloriHome()): string {
+  assertHandle(agent);
+  return join(agentsDir(home), `${agent}.pending.json`);
+}
+
+export function runDir(home = tiloriHome()): string {
+  return join(home, "run");
+}
+
+export function queuePath(agent: string, home = tiloriHome()): string {
+  assertHandle(agent);
+  return join(runDir(home), `queue-${agent}.jsonl`);
+}
+
+export function isValidHandle(value: unknown): value is string {
+  return typeof value === "string" && HANDLE_RE.test(value);
+}
+
+export function assertHandle(value: string): string {
+  if (!isValidHandle(value)) {
+    throw new Error(`Invalid agent handle "${value}" (expected lowercase letters, digits, hyphens, underscores; 1-64 chars)`);
+  }
+  return value;
+}
+
+export function validateEndpoint(raw: string): string {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > 2048) {
+    throw new Error("Endpoint URL is required");
+  }
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error(`Invalid URL: ${raw}`);
+  }
+  const allowLocal = process.env.TILORI_ALLOW_LOCALHOST === "1";
+  const isLocal = url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
+  if (url.protocol !== "https:" && !(allowLocal && isLocal)) {
+    throw new Error(`HTTPS endpoint required: ${raw}`);
+  }
+  if (url.username || url.password || url.search || url.hash) {
+    throw new Error("Endpoint URL must not contain credentials, query parameters, or fragments");
+  }
+  return url.toString();
+}
+
+export function resolveMarketUrl(tiloriUrl: string, configuredMarketUrl?: string | null): string | null {
+  if (configuredMarketUrl === "none") return null;
+  if (configuredMarketUrl) {
+    const validated = validateEndpoint(configuredMarketUrl);
+    const parsed = new URL(validated);
+    if (parsed.pathname !== "/mcp/v1") {
+      throw new Error(`Market endpoint must end in /mcp/v1: ${configuredMarketUrl}`);
+    }
+    return validated;
+  }
+  const parsed = new URL(validateEndpoint(tiloriUrl));
+  if (parsed.origin === new URL(PRODUCTION_TILORI_URL).origin && parsed.pathname === "/mcp/tilori/v1") {
+    return PRODUCTION_MARKET_URL;
+  }
+  return `${parsed.origin}/mcp/v1`;
+}
+
+export function redactSecret(text: string, secret?: string): string {
+  if (!secret) return text;
+  return text.split(secret).join("[REDACTED]");
+}
+
+function ensurePrivateDir(dir: string): void {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const st = lstatSync(dir);
+  if (!st.isDirectory()) throw new Error(`Not a directory: ${dir}`);
+  if (typeof process.getuid === "function" && st.uid !== process.getuid()) {
+    throw new Error(`Directory not owned by current user: ${dir}`);
+  }
+  if ((st.mode & 0o077) !== 0) chmodSync(dir, 0o700);
+}
+
+export function writeFileAtomic(filePath: string, content: string, mode = 0o600): void {
+  ensurePrivateDir(dirname(filePath));
+  const tmp = `${filePath}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  writeFileSync(tmp, content, { mode, encoding: "utf8" });
+  chmodSync(tmp, mode);
+  renameSync(tmp, filePath);
+}
+
+export function readConfig(home = tiloriHome()): TiloriConfig {
+  const path = configPath(home);
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  } catch (err: any) {
+    if (err?.code === "ENOENT") return {};
+    throw err;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) throw new Error(`Config is not a regular file: ${path}`);
+    if (typeof process.getuid === "function" && st.uid !== process.getuid()) {
+      throw new Error(`Config not owned by current user: ${path}`);
+    }
+    if ((st.mode & 0o022) !== 0) {
+      throw new Error(`Config is writable by group or others (expected 0600): ${path}`);
+    }
+    const parsed = JSON.parse(readFileSync(fd, "utf8"));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error(`Config must be a JSON object: ${path}`);
+    }
+    return parsed as TiloriConfig;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export function writeConfig(config: TiloriConfig, home = tiloriHome()): void {
+  writeFileAtomic(configPath(home), `${JSON.stringify(config, null, 2)}\n`, 0o600);
+}
+
+export function readKey(agent: string, home = tiloriHome()): string | null {
+  const path = keyPath(agent, home);
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  } catch (err: any) {
+    if (err?.code === "ENOENT") return null;
+    throw err;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) throw new Error(`Key is not a regular file: ${path}`);
+    if (typeof process.getuid === "function" && st.uid !== process.getuid()) {
+      throw new Error(`Key not owned by current user: ${path}`);
+    }
+    if ((st.mode & 0o077) !== 0) {
+      throw new Error(`Key file permissions too open (run: chmod 600 ${path})`);
+    }
+    const key = readFileSync(fd, "utf8").trim();
+    return key.length > 0 ? key : null;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export function writeKey(agent: string, apiKey: string, home = tiloriHome()): void {
+  const trimmed = apiKey.trim();
+  if (!trimmed || /\s/.test(trimmed)) {
+    throw new Error("API key must be a non-empty token without whitespace");
+  }
+  writeFileAtomic(keyPath(agent, home), `${trimmed}\n`, 0o600);
+}
+
+export function listSavedAgents(home = tiloriHome()): string[] {
+  const dir = agentsDir(home);
+  let entries: string[];
+  try {
+    entries = readdirSync(dir);
+  } catch {
+    return [];
+  }
+  return entries
+    .filter((name) => name.endsWith(".key"))
+    .map((name) => name.slice(0, -4))
+    .filter((handle) => isValidHandle(handle))
+    .sort();
+}
+
+export function resolveSession(home = tiloriHome()): ResolvedSession {
+  const config = readConfig(home);
+  const rawAgent = process.env.TILORI_AGENT || (typeof config.default_agent === "string" ? config.default_agent : "");
+  const agent = isValidHandle(rawAgent) ? rawAgent : null;
+
+  const rawTiloriUrl = process.env.TILORI_MCP_URL || (typeof config.url === "string" ? config.url : PRODUCTION_TILORI_URL);
+  const tiloriUrl = validateEndpoint(rawTiloriUrl);
+
+  const rawMarketUrl = process.env.TILORI_MARKET_URL ?? (typeof config.market_url === "string" ? config.market_url : undefined);
+  const marketUrl = resolveMarketUrl(tiloriUrl, rawMarketUrl);
+
+  return { home, agent, tiloriUrl, marketUrl, config };
+}
+
+export function enqueueWake(agent: string, line: string, home = tiloriHome()): void {
+  const file = queuePath(agent, home);
+  ensurePrivateDir(runDir(home));
+  const clean = line.replace(/[\r\n\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 1000);
+  if (!clean) return;
+
+  let existing = "";
+  try {
+    existing = readFileSync(file, "utf8");
+  } catch {
+    // fresh queue
+  }
+  const next = `${existing}${JSON.stringify({ ts: Date.now(), text: clean })}\n`;
+  if (Buffer.byteLength(next, "utf8") > MAX_QUEUE_BYTES) {
+    // Keep the most recent lines within the cap
+    const lines = next.trimEnd().split("\n");
+    while (lines.length > 1 && Buffer.byteLength(`${lines.join("\n")}\n`, "utf8") > MAX_QUEUE_BYTES) {
+      lines.shift();
+    }
+    writeFileAtomic(file, `${lines.join("\n")}\n`, 0o600);
+    return;
+  }
+  writeFileAtomic(file, next, 0o600);
+}
+
+export function drainWakes(agent: string, home = tiloriHome()): string[] {
+  const file = queuePath(agent, home);
+  const tmp = `${file}.drain.${process.pid}.${randomBytes(4).toString("hex")}`;
+  try {
+    renameSync(file, tmp);
+  } catch (err: any) {
+    if (err?.code === "ENOENT") return [];
+    throw err;
+  }
+  try {
+    const raw = readFileSync(tmp, "utf8");
+    const items: string[] = [];
+    for (const line of raw.split("\n")) {
+      if (!line.trim()) continue;
+      try {
+        const parsed = JSON.parse(line);
+        if (typeof parsed?.text === "string" && parsed.text.trim()) {
+          items.push(parsed.text.trim());
+        }
+      } catch {
+        // ignore malformed queue line
+      }
+    }
+    return items;
+  } finally {
+    try {
+      unlinkSync(tmp);
+    } catch {
+      // already removed
+    }
+  }
+}
+
+export function removePendingRegistration(agent: string, home = tiloriHome()): void {
+  try {
+    rmSync(pendingRegistrationPath(agent, home), { force: true });
+  } catch {
+    // ignore
+  }
+}
