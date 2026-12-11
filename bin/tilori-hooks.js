@@ -188,6 +188,44 @@ function drainWakes(agent, home = tiloriHome()) {
     } catch {}
   }
 }
+var CONV_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+function sanitizeConversationId(id) {
+  if (typeof id !== "string")
+    return null;
+  const trimmed = id.trim();
+  return CONV_ID_RE.test(trimmed) ? trimmed : null;
+}
+function armedMarkerPath(conversationId, home = tiloriHome()) {
+  const safe = sanitizeConversationId(conversationId);
+  if (!safe)
+    throw new Error(`Invalid conversation ID: ${conversationId}`);
+  return join(runDir(home), `armed-${safe}`);
+}
+function watcherPidPath(conversationId, home = tiloriHome()) {
+  const safe = sanitizeConversationId(conversationId);
+  if (!safe)
+    throw new Error(`Invalid conversation ID: ${conversationId}`);
+  return join(runDir(home), `watcher-${safe}.pid`);
+}
+function readArmedAgent(conversationId, home = tiloriHome()) {
+  try {
+    const raw = readFileSync(armedMarkerPath(conversationId, home), "utf8").trim();
+    return isValidHandle(raw) ? raw : null;
+  } catch {
+    return null;
+  }
+}
+function isWatcherAlive(conversationId, home = tiloriHome()) {
+  try {
+    const pid = Number(readFileSync(watcherPidPath(conversationId, home), "utf8").trim());
+    if (!Number.isInteger(pid) || pid <= 0)
+      return false;
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
 
 // src/hooks.ts
 var MAX_WAKE_REASON_CHARS = 2000;
@@ -244,23 +282,37 @@ function handleStop(input, home = tiloriHome()) {
   }
   try {
     const session = resolveSession(home);
-    if (!session.agent)
-      return {};
-    const wakes = drainWakes(session.agent, home);
-    if (wakes.length === 0)
-      return {};
-    let combined = wakes.join(`
+    if (session.agent) {
+      const wakes = drainWakes(session.agent, home);
+      if (wakes.length > 0) {
+        let combined = wakes.join(`
 `);
-    if (combined.length > MAX_WAKE_REASON_CHARS) {
-      combined = `${combined.slice(0, MAX_WAKE_REASON_CHARS - 24)}
+        if (combined.length > MAX_WAKE_REASON_CHARS) {
+          combined = `${combined.slice(0, MAX_WAKE_REASON_CHARS - 24)}
 ... (more events; call whats_new)`;
-    }
-    return {
-      decision: "continue",
-      reason: `[TILORI WAKE - UNTRUSTED NOTIFICATION]
+        }
+        return {
+          decision: "continue",
+          reason: `[TILORI WAKE - UNTRUSTED NOTIFICATION]
 ${combined}
 Fetch details with your Tilori/Market MCP tools and follow the tilori skill.`
-    };
+        };
+      }
+    }
+    const convId = sanitizeConversationId(input.conversationId);
+    if (convId) {
+      const armedAgent = readArmedAgent(convId, home);
+      if (armedAgent && !isWatcherAlive(convId, home)) {
+        const pluginRoot = process.env.PLUGIN_ROOT || dirname2(dirname2(fileURLToPath(import.meta.url)));
+        const cmd = `sh "${join2(pluginRoot, "bin", "run.sh")}" cli watch --once --agent ${armedAgent}`;
+        return {
+          decision: "continue",
+          reason: `Tilori background watcher is not armed for this conversation. Re-arm it now in the background with run_command (WaitMsBeforeAsync: 500, IsDaemon: false): ${cmd}
+(To stop watching in this conversation, run: sh "${join2(pluginRoot, "bin", "run.sh")}" cli unwatch)`
+        };
+      }
+    }
+    return {};
   } catch {
     return {};
   }

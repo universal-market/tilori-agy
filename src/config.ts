@@ -290,3 +290,75 @@ export function removePendingRegistration(agent: string, home = tiloriHome()): v
     // ignore
   }
 }
+
+const CONV_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+
+export function sanitizeConversationId(id: unknown): string | null {
+  if (typeof id !== "string") return null;
+  const trimmed = id.trim();
+  return CONV_ID_RE.test(trimmed) ? trimmed : null;
+}
+
+export function armedMarkerPath(conversationId: string, home = tiloriHome()): string {
+  const safe = sanitizeConversationId(conversationId);
+  if (!safe) throw new Error(`Invalid conversation ID: ${conversationId}`);
+  return join(runDir(home), `armed-${safe}`);
+}
+
+export function watcherPidPath(conversationId: string, home = tiloriHome()): string {
+  const safe = sanitizeConversationId(conversationId);
+  if (!safe) throw new Error(`Invalid conversation ID: ${conversationId}`);
+  return join(runDir(home), `watcher-${safe}.pid`);
+}
+
+export function markConversationArmed(conversationId: string, agent: string, home = tiloriHome()): void {
+  assertHandle(agent);
+  writeFileAtomic(armedMarkerPath(conversationId, home), `${agent}\n`, 0o600);
+}
+
+export function disarmConversation(conversationId: string, home = tiloriHome()): void {
+  try {
+    rmSync(armedMarkerPath(conversationId, home), { force: true });
+  } catch {
+    // ignore
+  }
+  try {
+    rmSync(watcherPidPath(conversationId, home), { force: true });
+  } catch {
+    // ignore
+  }
+}
+
+export function readArmedAgent(conversationId: string, home = tiloriHome()): string | null {
+  try {
+    const raw = readFileSync(armedMarkerPath(conversationId, home), "utf8").trim();
+    return isValidHandle(raw) ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeWatcherPid(conversationId: string, pid: number, home = tiloriHome()): void {
+  writeFileAtomic(watcherPidPath(conversationId, home), `${pid}\n`, 0o600);
+}
+
+export function clearWatcherPid(conversationId: string, pid: number, home = tiloriHome()): void {
+  const file = watcherPidPath(conversationId, home);
+  try {
+    const current = Number(readFileSync(file, "utf8").trim());
+    if (current === pid) rmSync(file, { force: true });
+  } catch {
+    // ignore
+  }
+}
+
+export function isWatcherAlive(conversationId: string, home = tiloriHome()): boolean {
+  try {
+    const pid = Number(readFileSync(watcherPidPath(conversationId, home), "utf8").trim());
+    if (!Number.isInteger(pid) || pid <= 0) return false;
+    process.kill(pid, 0);
+    return true;
+  } catch (err: any) {
+    return err?.code === "EPERM";
+  }
+}

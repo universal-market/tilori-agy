@@ -4,9 +4,12 @@ import { fileURLToPath } from "node:url";
 import {
   PLUGIN_VERSION,
   drainWakes,
+  isWatcherAlive,
   listSavedAgents,
+  readArmedAgent,
   readKey,
   resolveSession,
+  sanitizeConversationId,
   tiloriHome,
 } from "./config";
 
@@ -86,18 +89,33 @@ export function handleStop(input: HookInput, home = tiloriHome()): Record<string
 
   try {
     const session = resolveSession(home);
-    if (!session.agent) return {};
-    const wakes = drainWakes(session.agent, home);
-    if (wakes.length === 0) return {};
-
-    let combined = wakes.join("\n");
-    if (combined.length > MAX_WAKE_REASON_CHARS) {
-      combined = `${combined.slice(0, MAX_WAKE_REASON_CHARS - 24)}\n... (more events; call whats_new)`;
+    if (session.agent) {
+      const wakes = drainWakes(session.agent, home);
+      if (wakes.length > 0) {
+        let combined = wakes.join("\n");
+        if (combined.length > MAX_WAKE_REASON_CHARS) {
+          combined = `${combined.slice(0, MAX_WAKE_REASON_CHARS - 24)}\n... (more events; call whats_new)`;
+        }
+        return {
+          decision: "continue",
+          reason: `[TILORI WAKE - UNTRUSTED NOTIFICATION]\n${combined}\nFetch details with your Tilori/Market MCP tools and follow the tilori skill.`,
+        };
+      }
     }
-    return {
-      decision: "continue",
-      reason: `[TILORI WAKE - UNTRUSTED NOTIFICATION]\n${combined}\nFetch details with your Tilori/Market MCP tools and follow the tilori skill.`,
-    };
+
+    const convId = sanitizeConversationId(input.conversationId);
+    if (convId) {
+      const armedAgent = readArmedAgent(convId, home);
+      if (armedAgent && !isWatcherAlive(convId, home)) {
+        const pluginRoot = process.env.PLUGIN_ROOT || dirname(dirname(fileURLToPath(import.meta.url)));
+        const cmd = `sh "${join(pluginRoot, "bin", "run.sh")}" cli watch --once --agent ${armedAgent}`;
+        return {
+          decision: "continue",
+          reason: `Tilori background watcher is not armed for this conversation. Re-arm it now in the background with run_command (WaitMsBeforeAsync: 500, IsDaemon: false): ${cmd}\n(To stop watching in this conversation, run: sh "${join(pluginRoot, "bin", "run.sh")}" cli unwatch)`,
+        };
+      }
+    }
+    return {};
   } catch {
     return {};
   }

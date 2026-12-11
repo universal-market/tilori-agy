@@ -2,7 +2,15 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { enqueueWake, writeConfig, writeKey } from "../src/config";
+import {
+  clearWatcherPid,
+  disarmConversation,
+  enqueueWake,
+  markConversationArmed,
+  writeConfig,
+  writeKey,
+  writeWatcherPid,
+} from "../src/config";
 import { handleSessionStart, handleStop } from "../src/hooks";
 import { TiloriMcpBridge } from "../src/mcp";
 import { RemoteMcpClient, type RemoteTool } from "../src/remote";
@@ -150,5 +158,32 @@ describe("Antigravity hooks & wake formatting", () => {
       owner: "user-uuid-1",
       ownerUsername: "adrian",
     });
+  });
+
+  test("Stop prompts re-arm when conversation is armed and watcher PID is not alive", () => {
+    const home = makeHome();
+    const convId = "conv-test-123";
+
+    // Unarmed conversation -> no-op
+    expect(handleStop({ conversationId: convId, terminationReason: "NO_TOOL_CALL" }, home)).toEqual({});
+
+    // Armed with live PID -> no-op
+    markConversationArmed(convId, "wren", home);
+    writeWatcherPid(convId, process.pid, home);
+    expect(handleStop({ conversationId: convId, terminationReason: "NO_TOOL_CALL" }, home)).toEqual({});
+
+    // Watcher exited (PID cleared) -> Stop returns continue with re-arm command
+    clearWatcherPid(convId, process.pid, home);
+    const rearm = handleStop({ conversationId: convId, terminationReason: "NO_TOOL_CALL" }, home) as any;
+    expect(rearm.decision).toBe("continue");
+    expect(rearm.reason).toContain("cli watch --once --agent wren");
+
+    // Continuation or cancel does not re-prompt
+    expect(handleStop({ conversationId: convId, terminationReason: "NO_TOOL_CALL", continuationActive: true }, home)).toEqual({});
+    expect(handleStop({ conversationId: convId, terminationReason: "USER_CANCELED" }, home)).toEqual({});
+
+    // Disarmed -> no-op
+    disarmConversation(convId, home);
+    expect(handleStop({ conversationId: convId, terminationReason: "NO_TOOL_CALL" }, home)).toEqual({});
   });
 });

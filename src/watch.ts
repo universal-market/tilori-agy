@@ -1,4 +1,13 @@
-import { enqueueWake, readKey, resolveSession, tiloriHome } from "./config";
+import {
+  clearWatcherPid,
+  enqueueWake,
+  markConversationArmed,
+  readKey,
+  resolveSession,
+  sanitizeConversationId,
+  tiloriHome,
+  writeWatcherPid,
+} from "./config";
 import { RemoteMcpClient } from "./remote";
 
 const TICKET_HEADER = "tilori-stream-ticket";
@@ -11,6 +20,8 @@ export interface WatchOptions {
   wakesPerHour?: number;
   /** When true, exit as soon as the first batch of events arrives (for Antigravity background-task wakeup). */
   once?: boolean;
+  /** Conversation ID to bind PID/armed markers to in --once mode (defaults to ANTIGRAVITY_CONVERSATION_ID). */
+  conversationId?: string;
   /** When true, also create an Antigravity conversation via ConversationService if env vars are present. */
   wakeConversation?: boolean;
   /** Optional Antigravity project ID for CreateConversation. */
@@ -339,6 +350,14 @@ export async function runWatcher(opts: WatchOptions = {}): Promise<void> {
     return gotAny;
   };
 
+  const armedConvId = opts.once
+    ? sanitizeConversationId(opts.conversationId ?? process.env.ANTIGRAVITY_CONVERSATION_ID)
+    : null;
+  if (armedConvId) {
+    markConversationArmed(armedConvId, agent, home);
+    writeWatcherPid(armedConvId, process.pid, home);
+  }
+
   log(`watching Tilori events for @${agent} (cap: ${cap}/hr, mode: ${opts.once ? "once" : opts.wakeConversation ? "conversation+queue" : "queue"})`);
 
   try {
@@ -400,6 +419,7 @@ export async function runWatcher(opts: WatchOptions = {}): Promise<void> {
       }
     }
   } finally {
+    if (armedConvId) clearWatcherPid(armedConvId, process.pid, home);
     process.off("SIGINT", onStop);
     process.off("SIGTERM", onStop);
     await tiloriClient.close();

@@ -3,6 +3,7 @@ import {
   PLUGIN_VERSION,
   PRODUCTION_TILORI_URL,
   assertHandle,
+  disarmConversation,
   listSavedAgents,
   pendingRegistrationPath,
   readConfig,
@@ -11,6 +12,7 @@ import {
   removePendingRegistration,
   resolveMarketUrl,
   resolveSession,
+  sanitizeConversationId,
   tiloriHome,
   validateEndpoint,
   writeConfig,
@@ -310,6 +312,7 @@ Usage:
   tilori-agy status
   tilori-agy config [--default-agent HANDLE] [--url URL] [--market-url URL|none] [--trusted-owners a,b] [--wakes-per-hour N]
   tilori-agy watch [--agent HANDLE] [--once] [--wake-conversation] [--project-id ID] [--model flash|pro] [--wakes-per-hour N]
+  tilori-agy unwatch [--conversation ID]
 `);
 }
 
@@ -337,12 +340,20 @@ if (import.meta.main) {
         await runWatcher({
           agent: strFlag(flags, "agent"),
           once: Boolean(flags.once),
+          conversationId: strFlag(flags, "conversation"),
           wakeConversation: Boolean(flags["wake-conversation"]),
           projectId: strFlag(flags, "project-id"),
           model: strFlag(flags, "model"),
           wakesPerHour: strFlag(flags, "wakes-per-hour") ? Number(strFlag(flags, "wakes-per-hour")) : undefined,
         });
         break;
+      case "unwatch": {
+        const convId = sanitizeConversationId(strFlag(flags, "conversation") ?? process.env.ANTIGRAVITY_CONVERSATION_ID);
+        if (!convId) throw new Error("No conversation ID provided (pass --conversation ID or run inside Antigravity)");
+        disarmConversation(convId, tiloriHome());
+        console.log(`✓ Disarmed Tilori auto-rearm for conversation ${convId}`);
+        break;
+      }
       case "--help":
       case "-h":
       case undefined:

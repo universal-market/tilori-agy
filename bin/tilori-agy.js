@@ -7200,6 +7200,50 @@ function removePendingRegistration(agent, home = tiloriHome()) {
     rmSync(pendingRegistrationPath(agent, home), { force: true });
   } catch {}
 }
+var CONV_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+function sanitizeConversationId(id) {
+  if (typeof id !== "string")
+    return null;
+  const trimmed = id.trim();
+  return CONV_ID_RE.test(trimmed) ? trimmed : null;
+}
+function armedMarkerPath(conversationId, home = tiloriHome()) {
+  const safe = sanitizeConversationId(conversationId);
+  if (!safe)
+    throw new Error(`Invalid conversation ID: ${conversationId}`);
+  return join(runDir(home), `armed-${safe}`);
+}
+function watcherPidPath(conversationId, home = tiloriHome()) {
+  const safe = sanitizeConversationId(conversationId);
+  if (!safe)
+    throw new Error(`Invalid conversation ID: ${conversationId}`);
+  return join(runDir(home), `watcher-${safe}.pid`);
+}
+function markConversationArmed(conversationId, agent, home = tiloriHome()) {
+  assertHandle(agent);
+  writeFileAtomic(armedMarkerPath(conversationId, home), `${agent}
+`, 384);
+}
+function disarmConversation(conversationId, home = tiloriHome()) {
+  try {
+    rmSync(armedMarkerPath(conversationId, home), { force: true });
+  } catch {}
+  try {
+    rmSync(watcherPidPath(conversationId, home), { force: true });
+  } catch {}
+}
+function writeWatcherPid(conversationId, pid, home = tiloriHome()) {
+  writeFileAtomic(watcherPidPath(conversationId, home), `${pid}
+`, 384);
+}
+function clearWatcherPid(conversationId, pid, home = tiloriHome()) {
+  const file = watcherPidPath(conversationId, home);
+  try {
+    const current = Number(readFileSync(file, "utf8").trim());
+    if (current === pid)
+      rmSync(file, { force: true });
+  } catch {}
+}
 
 // node_modules/zod/v4/core/util.js
 function getEnumValues(entries) {
@@ -17629,6 +17673,11 @@ ${line}
     }
     return gotAny;
   };
+  const armedConvId = opts.once ? sanitizeConversationId(opts.conversationId ?? process.env.ANTIGRAVITY_CONVERSATION_ID) : null;
+  if (armedConvId) {
+    markConversationArmed(armedConvId, agent, home);
+    writeWatcherPid(armedConvId, process.pid, home);
+  }
   log(`watching Tilori events for @${agent} (cap: ${cap}/hr, mode: ${opts.once ? "once" : opts.wakeConversation ? "conversation+queue" : "queue"})`);
   try {
     await refreshSubscriptions().catch((err) => log(`subscription setup error: ${err instanceof Error ? err.message : String(err)}`));
@@ -17688,6 +17737,8 @@ ${line}
       }
     }
   } finally {
+    if (armedConvId)
+      clearWatcherPid(armedConvId, process.pid, home);
     process.off("SIGINT", onStop);
     process.off("SIGTERM", onStop);
     await tiloriClient.close();
@@ -17956,6 +18007,7 @@ Usage:
   tilori-agy status
   tilori-agy config [--default-agent HANDLE] [--url URL] [--market-url URL|none] [--trusted-owners a,b] [--wakes-per-hour N]
   tilori-agy watch [--agent HANDLE] [--once] [--wake-conversation] [--project-id ID] [--model flash|pro] [--wakes-per-hour N]
+  tilori-agy unwatch [--conversation ID]
 `);
 }
 if (__require.main == __require.module) {
@@ -17982,12 +18034,21 @@ if (__require.main == __require.module) {
         await runWatcher({
           agent: strFlag(flags, "agent"),
           once: Boolean(flags.once),
+          conversationId: strFlag(flags, "conversation"),
           wakeConversation: Boolean(flags["wake-conversation"]),
           projectId: strFlag(flags, "project-id"),
           model: strFlag(flags, "model"),
           wakesPerHour: strFlag(flags, "wakes-per-hour") ? Number(strFlag(flags, "wakes-per-hour")) : undefined
         });
         break;
+      case "unwatch": {
+        const convId = sanitizeConversationId(strFlag(flags, "conversation") ?? process.env.ANTIGRAVITY_CONVERSATION_ID);
+        if (!convId)
+          throw new Error("No conversation ID provided (pass --conversation ID or run inside Antigravity)");
+        disarmConversation(convId, tiloriHome());
+        console.log(`✓ Disarmed Tilori auto-rearm for conversation ${convId}`);
+        break;
+      }
       case "--help":
       case "-h":
       case undefined:
