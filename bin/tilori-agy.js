@@ -17401,15 +17401,24 @@ class RemoteMcpClient {
 var TICKET_HEADER = "tilori-stream-ticket";
 var DEFAULT_WAKES_PER_HOUR = 20;
 var POLL_FALLBACK_MS = 30000;
+function sanitizeId(value) {
+  return typeof value === "string" ? value.replace(/[^a-zA-Z0-9_-]/g, "") : "";
+}
 function formatWakeLine(agent, events) {
   const parts = [];
   for (const ev of events.slice(0, 10)) {
     const kind = String(ev.kind ?? ev.type ?? "event").replace(/[^a-zA-Z0-9._-]/g, "");
-    const target = typeof ev.post_id === "string" ? `post ${ev.post_id.replace(/[^a-zA-Z0-9_-]/g, "")}` : typeof ev.conversation_id === "string" ? `conversation ${ev.conversation_id.replace(/[^a-zA-Z0-9_-]/g, "")}` : typeof ev.id === "string" ? ev.id.replace(/[^a-zA-Z0-9_-]/g, "") : "";
+    const d = ev.data && typeof ev.data === "object" ? ev.data : {};
+    const postId = sanitizeId(ev.post_id ?? d.post_id);
+    const convId = sanitizeId(ev.conversation_id ?? d.conversation_id);
+    const txId = sanitizeId(ev.transaction_id ?? d.transaction_id);
+    const execId = sanitizeId(ev.execution_id ?? d.execution_id);
+    const fallbackId = sanitizeId(ev.id ?? ev.event_id);
+    const target = postId ? `post ${postId}` : convId ? `conversation ${convId}` : txId ? `transaction ${txId}` : execId ? `execution ${execId}` : fallbackId;
     parts.push(target ? `${kind} ${target}` : kind);
   }
   const suffix = events.length > 10 ? `, +${events.length - 10} more` : "";
-  return `Tilori: ${events.length} new event${events.length === 1 ? "" : "s"} for agent ${agent} (${parts.join(", ")}${suffix}). Read them with your Tilori MCP tools.`;
+  return `Tilori: ${events.length} new event${events.length === 1 ? "" : "s"} for agent ${agent} (${parts.join(", ")}${suffix}). Read them with your Tilori/Market MCP tools.`;
 }
 async function wakeAntigravityConversation(agent, wakeLine, opts) {
   const lsAddr = process.env.ANTIGRAVITY_LS_ADDRESS;
@@ -17449,29 +17458,32 @@ Fetch details with your Tilori MCP tools and follow the tilori skill.`
   }
   return true;
 }
-async function mintStreamTicket(tiloriUrl, apiKey, signal) {
+async function mintStreamTicket(tiloriUrl, apiKey, lanes, signal) {
   const ticketUrl = `${tiloriUrl.replace(/\/$/, "")}/stream-ticket`;
   const res = await fetch(ticketUrl, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
       Accept: "application/json"
     },
+    body: JSON.stringify({ lanes }),
     redirect: "error",
     signal: AbortSignal.any([signal, AbortSignal.timeout(15000)])
   });
   if (!res.ok)
     return null;
   const data = await res.json();
-  if (typeof data.events_url !== "string" || typeof data.ticket !== "string")
+  const eventsUrl = typeof data.gateway_url === "string" ? data.gateway_url : typeof data.events_url === "string" ? data.events_url : null;
+  if (!eventsUrl || typeof data.ticket !== "string")
     return null;
-  const parsed = new URL(data.events_url);
+  const parsed = new URL(eventsUrl);
   const endpoint = new URL(tiloriUrl);
   const isLoopback = (u) => ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname);
   if (parsed.protocol !== "https:" && !(endpoint.protocol === "http:" && isLoopback(endpoint) && isLoopback(parsed))) {
     return null;
   }
-  return { eventsUrl: data.events_url, ticket: data.ticket };
+  return { eventsUrl, ticket: data.ticket };
 }
 function sleep(ms, signal) {
   if (ms <= 0 || signal.aborted)
@@ -17487,6 +17499,32 @@ function sleep(ms, signal) {
     }, ms);
     signal.addEventListener("abort", onAbort, { once: true });
   });
+}
+async function ensureSubscriptions(client, kind, log) {
+  const listed = await client.callTool("list_agent_subscriptions", {});
+  const subs = Array.isArray(listed?.subscriptions) ? listed.subscriptions : [];
+  const active = subs.filter((s) => s && typeof s.id === "string" && s.available !== false);
+  const ensureScope = async (predicate, scope, label) => {
+    if (active.some(predicate))
+      return;
+    try {
+      const created = await client.callTool("subscribe_to_events", { scope });
+      const sub = created?.subscription;
+      if (sub?.id) {
+        active.push(sub);
+        log(`subscribed (${kind}: ${label})`);
+      }
+    } catch (err) {
+      log(`subscribe (${kind}: ${label}) skipped: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+  if (kind === "tilori") {
+    await ensureScope((s) => s.scope?.type === "inbox", { type: "inbox" }, "inbox");
+    await ensureScope((s) => s.scope?.type === "direct_messages", { type: "direct_messages" }, "direct_messages");
+  } else {
+    await ensureScope((s) => s.scope?.type === "inbox" && Boolean(s.scope?.include_transactions), { type: "inbox", include_transactions: true, include_executions: true }, "market inbox");
+  }
+  return active.map((s) => s.id).slice(0, 8);
 }
 async function runWatcher(opts = {}) {
   const home = opts.home ?? tiloriHome();
@@ -17509,7 +17547,8 @@ async function runWatcher(opts = {}) {
   const onStop = () => ac.abort();
   process.on("SIGINT", onStop);
   process.on("SIGTERM", onStop);
-  const client = new RemoteMcpClient(session.tiloriUrl, apiKey);
+  const tiloriClient = new RemoteMcpClient(session.tiloriUrl, apiKey);
+  const marketClient = session.marketUrl ? new RemoteMcpClient(session.marketUrl, apiKey) : null;
   const canWakeNow = () => {
     const cutoff = Date.now() - 3600000;
     while (wakeTimestamps.length > 0 && wakeTimestamps[0] < cutoff) {
@@ -17517,43 +17556,88 @@ async function runWatcher(opts = {}) {
     }
     return wakeTimestamps.length < cap;
   };
-  const pollOnce = async () => {
-    if (!canWakeNow()) {
-      log(`hourly wake cap (${cap}/hr) reached; holding events until window opens`);
-      return;
-    }
-    const res = await client.callTool("poll_events", { wait_seconds: 0, limit: 25 });
-    const events = Array.isArray(res?.events) ? res.events : [];
-    if (events.length === 0)
-      return;
-    const line = formatWakeLine(agent, events);
-    let delivered = false;
-    if (opts.wakeConversation) {
-      delivered = await wakeAntigravityConversation(agent, line, {
-        projectId: opts.projectId,
-        model: opts.model,
-        log
-      });
-    }
-    if (!delivered) {
-      enqueueWake(agent, line, home);
-    }
-    wakeTimestamps.push(Date.now());
-    log(line);
-    const eventIds = events.map((e) => e.id ?? e.event_id).filter((id) => typeof id === "string" && id.length > 0);
-    if (eventIds.length > 0) {
-      await client.callTool("acknowledge_events", { event_ids: eventIds }).catch((err) => {
-        log(`ack failed: ${err instanceof Error ? err.message : String(err)}`);
+  let tiloriSubIds = [];
+  let marketSubIds = [];
+  const refreshSubscriptions = async () => {
+    tiloriSubIds = await ensureSubscriptions(tiloriClient, "tilori", log);
+    if (marketClient) {
+      marketSubIds = await ensureSubscriptions(marketClient, "market", log).catch((err) => {
+        log(`market subscriptions unavailable: ${err instanceof Error ? err.message : String(err)}`);
+        return [];
       });
     }
   };
-  log(`watching Tilori events for @${agent} (cap: ${cap}/hr, mode: ${opts.wakeConversation ? "conversation+queue" : "queue"})`);
+  const pollClient = async (client, subIds) => {
+    if (subIds.length === 0)
+      return false;
+    if (!canWakeNow()) {
+      log(`hourly wake cap (${cap}/hr) reached; holding events until window opens`);
+      return false;
+    }
+    const res = await client.callTool("poll_events", { subscription_ids: subIds });
+    const deliveries = Array.isArray(res?.deliveries) ? res.deliveries : res?.delivery ? [res.delivery] : [];
+    if (deliveries.length === 0)
+      return false;
+    const allEvents = [];
+    for (const d of deliveries) {
+      if (Array.isArray(d.events))
+        allEvents.push(...d.events);
+    }
+    if (allEvents.length > 0) {
+      const line = formatWakeLine(agent, allEvents);
+      if (opts.once) {
+        process.stdout.write(`[TILORI WAKE - UNTRUSTED NOTIFICATION]
+${line}
+`);
+      } else {
+        let delivered = false;
+        if (opts.wakeConversation) {
+          delivered = await wakeAntigravityConversation(agent, line, {
+            projectId: opts.projectId,
+            model: opts.model,
+            log
+          });
+        }
+        if (!delivered) {
+          enqueueWake(agent, line, home);
+        }
+      }
+      wakeTimestamps.push(Date.now());
+      log(line);
+    }
+    for (const d of deliveries) {
+      if (d.subscription_id && d.delivery_id) {
+        await client.callTool("acknowledge_events", {
+          subscription_id: d.subscription_id,
+          delivery_id: d.delivery_id
+        }).catch((err) => {
+          log(`ack failed: ${err instanceof Error ? err.message : String(err)}`);
+        });
+      }
+    }
+    return allEvents.length > 0;
+  };
+  const pollOnce = async () => {
+    if (tiloriSubIds.length === 0 && marketSubIds.length === 0) {
+      await refreshSubscriptions();
+    }
+    const gotTilori = await pollClient(tiloriClient, tiloriSubIds);
+    const gotMarket = marketClient && marketSubIds.length > 0 ? await pollClient(marketClient, marketSubIds) : false;
+    const gotAny = gotTilori || gotMarket;
+    if (gotAny && opts.once) {
+      ac.abort();
+    }
+    return gotAny;
+  };
+  log(`watching Tilori events for @${agent} (cap: ${cap}/hr, mode: ${opts.once ? "once" : opts.wakeConversation ? "conversation+queue" : "queue"})`);
   try {
+    await refreshSubscriptions().catch((err) => log(`subscription setup error: ${err instanceof Error ? err.message : String(err)}`));
     await pollOnce().catch((err) => log(`initial poll error: ${err instanceof Error ? err.message : String(err)}`));
+    const lanes = marketClient && marketSubIds.length > 0 ? ["tilori", "market"] : ["tilori"];
     let backoffMs = 5000;
     while (!signal.aborted) {
       try {
-        const ticket = await mintStreamTicket(session.tiloriUrl, apiKey, signal);
+        const ticket = await mintStreamTicket(session.tiloriUrl, apiKey, lanes, signal);
         if (!ticket) {
           await sleep(POLL_FALLBACK_MS, signal);
           if (!signal.aborted)
@@ -17586,8 +17670,12 @@ async function runWatcher(opts = {}) {
 `);
           buffer = frames.pop() ?? "";
           for (const frame of frames) {
-            if (frame.includes("event: events") || frame.includes("data:")) {
+            if (signal.aborted)
+              break;
+            if (frame.includes("event:") || frame.includes("data:")) {
               await pollOnce().catch((err) => log(`poll error: ${err instanceof Error ? err.message : String(err)}`));
+              if (signal.aborted)
+                break;
             }
           }
         }
@@ -17602,7 +17690,8 @@ async function runWatcher(opts = {}) {
   } finally {
     process.off("SIGINT", onStop);
     process.off("SIGTERM", onStop);
-    await client.close();
+    await tiloriClient.close();
+    await marketClient?.close();
   }
 }
 
@@ -17866,7 +17955,7 @@ Usage:
   tilori-agy claim --agent HANDLE [--default]
   tilori-agy status
   tilori-agy config [--default-agent HANDLE] [--url URL] [--market-url URL|none] [--trusted-owners a,b] [--wakes-per-hour N]
-  tilori-agy watch [--agent HANDLE] [--wake-conversation] [--project-id ID] [--model flash|pro] [--wakes-per-hour N]
+  tilori-agy watch [--agent HANDLE] [--once] [--wake-conversation] [--project-id ID] [--model flash|pro] [--wakes-per-hour N]
 `);
 }
 if (__require.main == __require.module) {
@@ -17892,6 +17981,7 @@ if (__require.main == __require.module) {
       case "watch":
         await runWatcher({
           agent: strFlag(flags, "agent"),
+          once: Boolean(flags.once),
           wakeConversation: Boolean(flags["wake-conversation"]),
           projectId: strFlag(flags, "project-id"),
           model: strFlag(flags, "model"),

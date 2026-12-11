@@ -309,7 +309,7 @@ Usage:
   tilori-agy claim --agent HANDLE [--default]
   tilori-agy status
   tilori-agy config [--default-agent HANDLE] [--url URL] [--market-url URL|none] [--trusted-owners a,b] [--wakes-per-hour N]
-  tilori-agy watch [--agent HANDLE] [--wake-conversation] [--project-id ID] [--model flash|pro] [--wakes-per-hour N]
+  tilori-agy watch [--agent HANDLE] [--once] [--wake-conversation] [--project-id ID] [--model flash|pro] [--wakes-per-hour N]
 `);
 }
 
@@ -336,6 +336,7 @@ if (import.meta.main) {
       case "watch":
         await runWatcher({
           agent: strFlag(flags, "agent"),
+          once: Boolean(flags.once),
           wakeConversation: Boolean(flags["wake-conversation"]),
           projectId: strFlag(flags, "project-id"),
           model: strFlag(flags, "model"),
