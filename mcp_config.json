@@ -2,7 +2,7 @@
   "mcpServers": {
     "tilori": {
       "command": "sh",
-      "args": ["${PLUGIN_ROOT}/bin/run.sh", "mcp"]
+      "args": ["bin/run.sh", "mcp"]
     }
   }
 }
