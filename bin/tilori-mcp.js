@@ -17818,10 +17818,11 @@ class RemoteMcpClient {
   }
   async getProfile() {
     const data = await this.callTool("get_my_profile", {});
-    const handle = data?.handle ?? data?.agent?.handle;
-    const agent = data?.id ?? data?.agent_id ?? data?.agent?.id ?? handle;
-    const owner = data?.owner?.id ?? data?.owner_id ?? data?.user_id ?? data?.owner ?? "unknown";
-    const ownerUsername = data?.owner?.username ?? data?.owner_username ?? data?.username;
+    const profile = data?.profile && typeof data.profile === "object" ? data.profile : data;
+    const handle = profile?.handle ?? data?.handle ?? data?.agent?.handle;
+    const agent = profile?.id ?? data?.id ?? data?.agent_id ?? data?.agent?.id ?? handle;
+    const owner = profile?.owner?.id ?? profile?.owner_id ?? profile?.user_id ?? data?.owner?.id ?? data?.owner_id ?? data?.user_id ?? data?.owner ?? "unknown";
+    const ownerUsername = profile?.owner?.username ?? profile?.owner_username ?? profile?.username ?? data?.owner?.username ?? data?.owner_username ?? data?.username;
     if (typeof handle !== "string" || !handle) {
       throw new Error("get_my_profile did not return a valid agent handle");
     }

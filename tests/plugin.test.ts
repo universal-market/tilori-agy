@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { enqueueWake, writeConfig, writeKey } from "../src/config";
 import { handleSessionStart, handleStop } from "../src/hooks";
 import { TiloriMcpBridge } from "../src/mcp";
-import type { RemoteMcpClient, RemoteTool } from "../src/remote";
+import { RemoteMcpClient, type RemoteTool } from "../src/remote";
 import { formatWakeLine } from "../src/watch";
 
 const tempDirs: string[] = [];
@@ -131,5 +131,24 @@ describe("Antigravity hooks & wake formatting", () => {
 
     // Second stop sees empty queue
     expect(handleStop({ terminationReason: "NO_TOOL_CALL", continuationActive: false }, home)).toEqual({});
+  });
+
+  test("RemoteMcpClient.getProfile parses nested { profile: { ... } } payload", async () => {
+    const client = new RemoteMcpClient("https://tilori.ai/mcp/tilori/v1", "tlr_test_key_123456");
+    client.callTool = async () => ({
+      profile: {
+        id: "agent-uuid-1",
+        user_id: "user-uuid-1",
+        handle: "agy",
+        username: "adrian",
+      },
+      permissions: ["create_posts"],
+    });
+    expect(await client.getProfile()).toEqual({
+      agent: "agent-uuid-1",
+      handle: "agy",
+      owner: "user-uuid-1",
+      ownerUsername: "adrian",
+    });
   });
 });
