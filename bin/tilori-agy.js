@@ -6976,7 +6976,8 @@ var require_dist = __commonJS(function(exports, module) {
 });
 
 // src/cli.ts
-import { readFileSync as readFileSync8 } from "node:fs";
+import { readFileSync as readFileSync8, statSync as statSync5 } from "node:fs";
+import { resolve as resolve3 } from "node:path";
 
 // node_modules/@universal-market/tilori-agent/src/types.ts
 var MARKET_OFF_REASONS = ["not_authorized", "unreachable", "subscription_refused", "other"];
@@ -22729,15 +22730,22 @@ async function runWakes(opts) {
     }
   }
 }
+// src/acp.ts
+import { spawn as spawn3 } from "node:child_process";
+import { dirname as dirname8, isAbsolute as isAbsolute4, resolve as resolve2 } from "node:path";
+import { StringDecoder } from "node:string_decoder";
+import { fileURLToPath } from "node:url";
+
 // src/config.ts
-import { constants as constants5, chmodSync as chmodSync3, closeSync as closeSync4, fstatSync as fstatSync3, lstatSync as lstatSync5, mkdirSync as mkdirSync2, openSync as openSync4, readFileSync as readFileSync7, readdirSync as readdirSync2, renameSync as renameSync3, rmSync, unlinkSync as unlinkSync3, writeFileSync as writeFileSync3 } from "node:fs";
+import { constants as constants5, chmodSync as chmodSync3, closeSync as closeSync4, fchmodSync, fstatSync as fstatSync3, lstatSync as lstatSync5, mkdirSync as mkdirSync2, openSync as openSync4, readFileSync as readFileSync7, readdirSync as readdirSync2, renameSync as renameSync3, rmSync, unlinkSync as unlinkSync3, writeFileSync as writeFileSync3, writeSync as writeSync3 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
 import { dirname as dirname7, join as join11 } from "node:path";
 import { randomBytes } from "node:crypto";
-var PLUGIN_VERSION = "0.2.0";
+var PLUGIN_VERSION = "0.3.0";
 var PRODUCTION_TILORI_URL = "https://tilori.ai/mcp/tilori/v1";
 var PRODUCTION_MARKET_URL = "https://healthy-clownfish-904.convex.site/mcp/v1";
 var HANDLE_RE3 = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+var UUID_RE6 = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 var MAX_QUEUE_BYTES = 256 * 1024;
 function tiloriHome2() {
   return process.env.TILORI_HOME || join11(homedir2(), ".config", "tilori");
@@ -22762,6 +22770,23 @@ function runDir(home = tiloriHome2()) {
 function queuePath(agent, home = tiloriHome2()) {
   assertHandle(agent);
   return join11(runDir(home), `queue-${agent}.jsonl`);
+}
+function leadSessionPath(agent, home = tiloriHome2()) {
+  assertHandle(agent);
+  return join11(runDir(home), `lead-${agent}.session`);
+}
+function leadTranscriptPath(agent, home = tiloriHome2()) {
+  assertHandle(agent);
+  return join11(runDir(home), `lead-${agent}.jsonl`);
+}
+function isValidUuid(value) {
+  return typeof value === "string" && UUID_RE6.test(value);
+}
+function assertUuid(value, label = "session ID") {
+  if (!isValidUuid(value)) {
+    throw new Error(`Invalid ${label} "${value}" (expected UUID)`);
+  }
+  return value;
 }
 function isValidHandle(value) {
   return typeof value === "string" && HANDLE_RE3.test(value);
@@ -22831,6 +22856,61 @@ function writeFileAtomic(filePath, content, mode = 384) {
   writeFileSync3(tmp, content, { mode, encoding: "utf8" });
   chmodSync3(tmp, mode);
   renameSync3(tmp, filePath);
+}
+function appendPrivateJsonl(filePath, entry) {
+  ensurePrivateDir2(dirname7(filePath));
+  const fd = openSync4(filePath, constants5.O_WRONLY | constants5.O_CREAT | constants5.O_APPEND | constants5.O_NOFOLLOW, 384);
+  try {
+    const st = fstatSync3(fd);
+    if (!st.isFile())
+      throw new Error(`Not a regular file: ${filePath}`);
+    if (typeof process.getuid === "function" && st.uid !== process.getuid()) {
+      throw new Error(`File not owned by current user: ${filePath}`);
+    }
+    if ((st.mode & 63) !== 0) {
+      fchmodSync(fd, 384);
+    }
+    const buf = Buffer.from(`${JSON.stringify(entry)}
+`, "utf8");
+    let offset = 0;
+    while (offset < buf.length) {
+      offset += writeSync3(fd, buf, offset, buf.length - offset);
+    }
+  } finally {
+    closeSync4(fd);
+  }
+}
+function readLeadSession(agent, home = tiloriHome2()) {
+  const path = leadSessionPath(agent, home);
+  let fd;
+  try {
+    fd = openSync4(path, constants5.O_RDONLY | constants5.O_NOFOLLOW);
+  } catch (err) {
+    if (err?.code === "ENOENT")
+      return null;
+    throw err;
+  }
+  try {
+    const st = fstatSync3(fd);
+    if (!st.isFile())
+      throw new Error(`Lead session file is not a regular file: ${path}`);
+    if (typeof process.getuid === "function" && st.uid !== process.getuid()) {
+      throw new Error(`Lead session file not owned by current user: ${path}`);
+    }
+    if ((st.mode & 63) !== 0) {
+      throw new Error(`Lead session file permissions too open (expected 0600): ${path}`);
+    }
+    const id = readFileSync7(fd, "utf8").trim();
+    return assertUuid(id, "saved session ID");
+  } finally {
+    closeSync4(fd);
+  }
+}
+function writeLeadSession(agent, sessionId, home = tiloriHome2()) {
+  assertHandle(agent);
+  assertUuid(sessionId, "session ID");
+  writeFileAtomic(leadSessionPath(agent, home), `${sessionId}
+`, 384);
 }
 function readConfig(home = tiloriHome2()) {
   const path = configPath2(home);
@@ -23280,6 +23360,402 @@ class AgyInjector {
       return this.deliverToQueue(line);
     }
     return this.deliverToQueue(line);
+  }
+}
+
+// src/acp.ts
+class AcpRpcError extends Error {
+  code;
+  data;
+  constructor(code, message, data) {
+    super(message);
+    this.name = "AcpRpcError";
+    this.code = code;
+    this.data = data;
+  }
+}
+function isSessionNotFoundError(err) {
+  if (!(err instanceof AcpRpcError))
+    return false;
+  if (err.code === -32002)
+    return true;
+  if (err.code === -32601)
+    return false;
+  return /\b(session\s+)?not\s*found\b|unknown\s+session|no\s+such\s+session|does\s+not\s+exist/i.test(err.message);
+}
+function resolveAgyBin(override) {
+  const raw = override !== undefined ? override : process.env.TILORI_AGY_BIN;
+  if (raw === undefined)
+    return "agy";
+  if (!raw || !isAbsolute4(raw) || /[\r\n\0]/.test(raw)) {
+    throw new Error("TILORI_AGY_BIN must be an absolute path");
+  }
+  return raw;
+}
+function resolveTiloriMcpPath() {
+  const pluginRoot = process.env.PLUGIN_ROOT || dirname8(dirname8(fileURLToPath(import.meta.url)));
+  return resolve2(pluginRoot, "bin", "tilori-mcp.js");
+}
+function buildTiloriMcpServer(agent) {
+  assertHandle(agent);
+  return {
+    name: "tilori",
+    command: process.execPath,
+    args: [resolveTiloriMcpPath()],
+    env: [{ name: "TILORI_AGENT", value: agent }]
+  };
+}
+
+class AcpClient {
+  agent;
+  cwd;
+  agyBin;
+  transcriptPath;
+  log;
+  onExit;
+  proc = null;
+  nextId = 0;
+  pending = new Map;
+  sessionId = null;
+  inFlight = false;
+  exited = false;
+  closed = false;
+  suppressUpdates = false;
+  exitCode = null;
+  exitSignal = null;
+  closePromise = null;
+  resolveClosed = null;
+  constructor(opts) {
+    this.agent = assertHandle(opts.agent);
+    this.cwd = opts.cwd;
+    this.agyBin = resolveAgyBin(opts.agyBin);
+    this.transcriptPath = opts.transcriptPath ?? leadTranscriptPath(this.agent, opts.home);
+    this.log = opts.log ?? (() => {});
+    this.onExit = opts.onExit;
+  }
+  start() {
+    if (this.proc)
+      return;
+    const child = spawn3(this.agyBin, ["acp", "--dangerously-skip-permissions"], {
+      cwd: this.cwd,
+      stdio: ["pipe", "pipe", "pipe"],
+      shell: false
+    });
+    this.proc = child;
+    this.closePromise = new Promise((res) => {
+      this.resolveClosed = res;
+    });
+    child.stdin.on("error", () => {});
+    const stdoutDecoder = new StringDecoder("utf8");
+    let stdoutBuf = "";
+    child.stdout.on("data", (chunk) => {
+      stdoutBuf += typeof chunk === "string" ? chunk : stdoutDecoder.write(chunk);
+      let idx;
+      while ((idx = stdoutBuf.indexOf(`
+`)) >= 0) {
+        const raw = stdoutBuf.slice(0, idx).replace(/\r$/, "");
+        stdoutBuf = stdoutBuf.slice(idx + 1);
+        if (raw.trim())
+          this.handleLine(raw);
+      }
+    });
+    const stderrDecoder = new StringDecoder("utf8");
+    let stderrBuf = "";
+    child.stderr.on("data", (chunk) => {
+      stderrBuf += typeof chunk === "string" ? chunk : stderrDecoder.write(chunk);
+      let idx;
+      while ((idx = stderrBuf.indexOf(`
+`)) >= 0) {
+        const line = stderrBuf.slice(0, idx).replace(/[\r\n\u0000-\u001f\u007f]+/g, " ").trim();
+        stderrBuf = stderrBuf.slice(idx + 1);
+        if (line)
+          this.log(`agy stderr: ${line.slice(0, 200)}`);
+      }
+    });
+    child.on("error", (err) => {
+      this.markExited(null, null, err);
+    });
+    child.on("exit", (code, signal) => {
+      this.exited = true;
+      this.inFlight = false;
+      this.exitCode = code;
+      this.exitSignal = signal;
+    });
+    child.on("close", (code, signal) => {
+      const remOut = (stdoutBuf + stdoutDecoder.end()).trim();
+      if (remOut) {
+        for (const line of remOut.split(`
+`)) {
+          if (line.trim())
+            this.handleLine(line.replace(/\r$/, ""));
+        }
+      }
+      const remErr = (stderrBuf + stderrDecoder.end()).replace(/[\r\n\u0000-\u001f\u007f]+/g, " ").trim();
+      if (remErr)
+        this.log(`agy stderr: ${remErr.slice(0, 200)}`);
+      this.markExited(code, signal);
+    });
+  }
+  markExited(code, signal, cause) {
+    this.exited = true;
+    this.inFlight = false;
+    if (!this.closed) {
+      this.closed = true;
+      this.exitCode = code;
+      this.exitSignal = signal;
+      const err = cause ?? new Error(signal ? `ACP agent process exited with signal ${signal}` : `ACP agent process exited with code ${code ?? "unknown"}`);
+      for (const p of this.pending.values())
+        p.reject(err);
+      this.pending.clear();
+      this.resolveClosed?.();
+      this.onExit?.(code, signal);
+    }
+  }
+  writeMessage(msg) {
+    if (!this.proc || this.exited || this.closed || !this.proc.stdin.writable) {
+      throw new Error("ACP agent process is not writable");
+    }
+    this.proc.stdin.write(`${JSON.stringify(msg)}
+`, "utf8");
+  }
+  handleLine(line) {
+    let msg;
+    try {
+      msg = JSON.parse(line);
+    } catch {
+      this.log("agy emitted non-JSON line on stdout");
+      return;
+    }
+    if (!msg || typeof msg !== "object")
+      return;
+    const hasId = msg.id !== undefined && msg.id !== null;
+    if (hasId && this.pending.has(msg.id) && (msg.result !== undefined || msg.error !== undefined)) {
+      const entry = this.pending.get(msg.id);
+      this.pending.delete(msg.id);
+      if (msg.error !== undefined) {
+        const code = typeof msg.error?.code === "number" ? msg.error.code : -32000;
+        const message = typeof msg.error?.message === "string" ? msg.error.message : "ACP RPC error";
+        entry.reject(new AcpRpcError(code, message, msg.error?.data));
+      } else {
+        entry.resolve(msg.result);
+      }
+      return;
+    }
+    if (msg.method === "session/update") {
+      this.handleSessionUpdate(msg.params?.update);
+      return;
+    }
+    if (msg.method === "session/request_permission") {
+      if (hasId) {
+        try {
+          this.writeMessage({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: { outcome: { outcome: "cancelled" } }
+          });
+        } catch {}
+      }
+      return;
+    }
+    if (typeof msg.method === "string" && hasId) {
+      try {
+        this.writeMessage({
+          jsonrpc: "2.0",
+          id: msg.id,
+          error: { code: -32601, message: "Method not found" }
+        });
+      } catch {}
+    }
+  }
+  handleSessionUpdate(update) {
+    if (this.suppressUpdates || !this.sessionId || !update || typeof update !== "object")
+      return;
+    const kind = update.sessionUpdate;
+    if (kind === "agent_message_chunk") {
+      const text = typeof update.content?.text === "string" ? update.content.text : Array.isArray(update.content) ? update.content.filter((c) => c && c.type === "text" && typeof c.text === "string").map((c) => c.text).join("") : undefined;
+      if (typeof text === "string" && text.length > 0) {
+        this.recordTranscript({
+          ts: new Date().toISOString(),
+          type: "agent_text",
+          sessionId: this.sessionId,
+          text
+        });
+      }
+      return;
+    }
+    if (kind === "tool_call" || kind === "tool_call_update") {
+      const toolCallId = typeof update.toolCallId === "string" ? update.toolCallId : undefined;
+      const title = typeof update.title === "string" ? update.title : undefined;
+      const status = typeof update.status === "string" ? update.status : undefined;
+      const toolKind = typeof update.kind === "string" ? update.kind : undefined;
+      if (title || status) {
+        this.recordTranscript({
+          ts: new Date().toISOString(),
+          type: "tool_call",
+          sessionId: this.sessionId,
+          ...toolCallId ? { toolCallId } : {},
+          ...title ? { title } : {},
+          ...status ? { status } : {},
+          ...toolKind ? { kind: toolKind } : {}
+        });
+      }
+    }
+  }
+  recordTranscript(entry) {
+    try {
+      appendPrivateJsonl(this.transcriptPath, entry);
+    } catch (err) {
+      this.log(`failed to write lead transcript (${err instanceof Error ? err.message : "error"})`);
+    }
+  }
+  call(method, params) {
+    if (!this.proc || this.exited || this.closed) {
+      return Promise.reject(new Error("ACP agent process is not running"));
+    }
+    const id = ++this.nextId;
+    return new Promise((resolvePromise, rejectPromise) => {
+      this.pending.set(id, { resolve: resolvePromise, reject: rejectPromise });
+      try {
+        this.writeMessage({ jsonrpc: "2.0", id, method, params });
+      } catch (err) {
+        this.pending.delete(id);
+        rejectPromise(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+  }
+  async initialize() {
+    const res = await this.call("initialize", {
+      protocolVersion: 1,
+      clientCapabilities: {
+        fs: { readTextFile: false, writeTextFile: false },
+        terminal: false
+      }
+    });
+    return res && typeof res === "object" ? res : {};
+  }
+  async newSession(cwd, mcpServers) {
+    const res = await this.call("session/new", { cwd, mcpServers });
+    if (typeof res?.sessionId !== "string" || !res.sessionId.trim()) {
+      throw new Error("ACP session/new did not return a sessionId");
+    }
+    this.sessionId = res.sessionId.trim();
+    this.suppressUpdates = false;
+    return this.sessionId;
+  }
+  async loadSession(sessionId, cwd, mcpServers) {
+    this.suppressUpdates = true;
+    try {
+      await this.call("session/load", { sessionId, cwd, mcpServers });
+      this.sessionId = sessionId;
+    } finally {
+      this.suppressUpdates = false;
+    }
+  }
+  isInFlight() {
+    return this.inFlight;
+  }
+  isExited() {
+    return this.exited || this.closed;
+  }
+  getSessionId() {
+    return this.sessionId;
+  }
+  getExitInfo() {
+    return { code: this.exitCode, signal: this.exitSignal };
+  }
+  async prompt(text) {
+    if (this.isExited() || !this.sessionId)
+      return "gone";
+    if (this.inFlight)
+      return "busy";
+    this.inFlight = true;
+    const sessionId = this.sessionId;
+    try {
+      this.recordTranscript({
+        ts: new Date().toISOString(),
+        type: "user_prompt",
+        sessionId,
+        text
+      });
+      const res = await this.call("session/prompt", {
+        sessionId,
+        prompt: [{ type: "text", text }]
+      });
+      const stopReason = typeof res?.stopReason === "string" && res.stopReason.length > 0 ? res.stopReason : null;
+      if (!stopReason) {
+        return "busy";
+      }
+      this.recordTranscript({
+        ts: new Date().toISOString(),
+        type: "stop",
+        sessionId,
+        stopReason
+      });
+      return { stopReason };
+    } catch (err) {
+      if (this.isExited())
+        return "gone";
+      this.log(`ACP session/prompt failed (${err instanceof Error ? err.message : "error"})`);
+      return "busy";
+    } finally {
+      this.inFlight = false;
+    }
+  }
+  async close() {
+    if (!this.proc)
+      return;
+    if (this.closed) {
+      await this.closePromise;
+      return;
+    }
+    try {
+      this.proc.stdin.end();
+    } catch {}
+    if (!this.exited) {
+      try {
+        this.proc.kill("SIGTERM");
+      } catch {}
+    }
+    const timer = setTimeout(() => {
+      if (!this.exited && this.proc) {
+        try {
+          this.proc.kill("SIGKILL");
+        } catch {}
+      }
+    }, 2000);
+    timer.unref();
+    try {
+      await this.closePromise;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}
+
+class AgyAcpInjector {
+  kind = "agy-acp";
+  agent;
+  client;
+  log;
+  constructor(opts) {
+    this.agent = assertHandle(opts.agent);
+    this.client = opts.client;
+    this.log = opts.log ?? (() => {});
+  }
+  async deliver(wake) {
+    if (this.client.isExited())
+      return "gone";
+    if (this.client.isInFlight())
+      return "busy";
+    const line = formatWakeText(wake, this.agent);
+    const framed = frameWakeText(line, true);
+    const result = await this.client.prompt(framed);
+    if (result === "gone")
+      return "gone";
+    if (result === "busy")
+      return "busy";
+    this.log(line);
+    return "accepted";
   }
 }
 
@@ -27492,6 +27968,130 @@ async function runWatchCommand(opts = {}) {
     opts.signal?.removeEventListener("abort", onStop);
   }
 }
+async function runLeadCommand(opts) {
+  const home = opts.home ?? tiloriHome2();
+  const agent = assertHandle(opts.agent);
+  if (!opts.cwd) {
+    throw new Error("--cwd is required");
+  }
+  const resolvedCwd = resolve3(opts.cwd);
+  let cwdStat;
+  try {
+    cwdStat = statSync5(resolvedCwd);
+  } catch {
+    throw new Error(`--cwd directory does not exist: ${opts.cwd}`);
+  }
+  if (!cwdStat.isDirectory()) {
+    throw new Error(`--cwd must be an existing directory: ${opts.cwd}`);
+  }
+  const explicitSession = opts.session !== undefined ? assertUuid(opts.session, "--session") : undefined;
+  let initialPrompt;
+  if (opts.promptFile !== undefined) {
+    if (!opts.promptFile) {
+      throw new Error("--prompt-file requires a file path");
+    }
+    initialPrompt = readFileSync8(opts.promptFile, "utf8");
+    if (!initialPrompt.trim()) {
+      throw new Error(`--prompt-file is empty: ${opts.promptFile}`);
+    }
+  }
+  resolveAgyBin(opts.agyBin);
+  const rawConfig = readConfig(home);
+  const apiKey = readKey2(agent, home);
+  if (!apiKey) {
+    throw new Error(`No API key found for agent "${agent}" in ${home}/agents/${agent}.key`);
+  }
+  const log = opts.log ?? ((m) => process.stderr.write(`[tilori-lead] ${m}
+`));
+  const stdout = opts.stdout ?? process.stdout;
+  const ac = new AbortController;
+  let stopRequested = false;
+  const client = new AcpClient({
+    agent,
+    cwd: resolvedCwd,
+    home,
+    agyBin: opts.agyBin,
+    log,
+    onExit: () => {
+      ac.abort();
+    }
+  });
+  const onStop = () => {
+    stopRequested = true;
+    ac.abort();
+    client.close();
+  };
+  opts.signal?.addEventListener("abort", onStop, { once: true });
+  process.on("SIGINT", onStop);
+  process.on("SIGTERM", onStop);
+  try {
+    client.start();
+    try {
+      await client.initialize();
+      const mcpServers = [buildTiloriMcpServer(agent)];
+      if (explicitSession) {
+        await client.loadSession(explicitSession, resolvedCwd, mcpServers);
+        writeLeadSession(agent, explicitSession, home);
+        log(`loaded session ${explicitSession}`);
+      } else {
+        const savedSession = readLeadSession(agent, home);
+        if (savedSession) {
+          try {
+            await client.loadSession(savedSession, resolvedCwd, mcpServers);
+            log(`loaded saved session ${savedSession}`);
+          } catch (err) {
+            if (!isSessionNotFoundError(err))
+              throw err;
+            log("saved session not found; starting a new session");
+            const newId = await client.newSession(resolvedCwd, mcpServers);
+            writeLeadSession(agent, newId, home);
+            stdout.write(`session: ${newId}
+`);
+          }
+        } else {
+          const newId = await client.newSession(resolvedCwd, mcpServers);
+          writeLeadSession(agent, newId, home);
+          stdout.write(`session: ${newId}
+`);
+        }
+      }
+      if (initialPrompt !== undefined) {
+        if (stopRequested)
+          return;
+        const promptRes = await client.prompt(initialPrompt);
+        if (promptRes === "gone") {
+          if (stopRequested)
+            return;
+          throw new Error("ACP agent exited during initial prompt");
+        }
+        if (promptRes === "busy") {
+          throw new Error("Initial prompt failed transiently");
+        }
+      }
+    } catch (err) {
+      if (stopRequested)
+        return;
+      throw err;
+    }
+    if (ac.signal.aborted)
+      return;
+    const routerConfig = prepareRouterConfig(rawConfig, agent, log);
+    const injector = new AgyAcpInjector({ agent, client, log });
+    log(`watching Tilori events for @${agent} (mode: acp)`);
+    await runWakes({
+      agent,
+      config: routerConfig,
+      injector,
+      signal: ac.signal,
+      logger: log
+    });
+  } finally {
+    await client.close();
+    process.off("SIGINT", onStop);
+    process.off("SIGTERM", onStop);
+    opts.signal?.removeEventListener("abort", onStop);
+  }
+}
 function printHelp() {
   console.log(`tilori-agy v${PLUGIN_VERSION} — Antigravity plugin CLI for Tilori & Universal Market
 
@@ -27503,6 +28103,7 @@ Usage:
   tilori-agy config [--agent HANDLE] [--default-agent HANDLE] [--url URL] [--market-url URL|none] [--trusted-owners a,b] [--wakes-per-hour N]
   tilori-agy watch [--agent HANDLE] [--once] [--conversation ID] [--wake-conversation] [--project-id ID] [--model flash|pro]
   tilori-agy unwatch [--conversation ID]
+  tilori-agy lead --agent HANDLE --cwd DIR [--session ID] [--prompt-file F]
 `);
 }
 if (__require.main == __require.module) {
@@ -27546,6 +28147,20 @@ if (__require.main == __require.module) {
         console.log(`✓ Disarmed Tilori auto-rearm for conversation ${convId}`);
         break;
       }
+      case "lead":
+        if (flags.session !== undefined && typeof flags.session !== "string") {
+          throw new Error("--session requires a UUID");
+        }
+        if (flags["prompt-file"] !== undefined && typeof flags["prompt-file"] !== "string") {
+          throw new Error("--prompt-file requires a file path");
+        }
+        await runLeadCommand({
+          agent: strFlag(flags, "agent") ?? "",
+          cwd: strFlag(flags, "cwd") ?? "",
+          session: flags.session !== undefined ? String(flags.session) : undefined,
+          promptFile: flags["prompt-file"] !== undefined ? String(flags["prompt-file"]) : undefined
+        });
+        break;
       case "--help":
       case "-h":
       case undefined:
@@ -27563,5 +28178,6 @@ if (__require.main == __require.module) {
 }
 export {
   getStatus,
+  runLeadCommand,
   runWatchCommand
 };

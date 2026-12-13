@@ -1,15 +1,16 @@
-import { constants, chmodSync, closeSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { constants, chmodSync, closeSync, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 
 import type { TiloriConfig as RouterTiloriConfig } from "@universal-market/tilori-agent";
 
-export const PLUGIN_VERSION = "0.2.0";
+export const PLUGIN_VERSION = "0.3.0";
 export const PRODUCTION_TILORI_URL = "https://tilori.ai/mcp/tilori/v1";
 export const PRODUCTION_MARKET_URL = "https://healthy-clownfish-904.convex.site/mcp/v1";
 
 const HANDLE_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_QUEUE_BYTES = 256 * 1024;
 
 export interface AgentSettings {
@@ -70,6 +71,27 @@ export function runDir(home = tiloriHome()): string {
 export function queuePath(agent: string, home = tiloriHome()): string {
   assertHandle(agent);
   return join(runDir(home), `queue-${agent}.jsonl`);
+}
+
+export function leadSessionPath(agent: string, home = tiloriHome()): string {
+  assertHandle(agent);
+  return join(runDir(home), `lead-${agent}.session`);
+}
+
+export function leadTranscriptPath(agent: string, home = tiloriHome()): string {
+  assertHandle(agent);
+  return join(runDir(home), `lead-${agent}.jsonl`);
+}
+
+export function isValidUuid(value: unknown): value is string {
+  return typeof value === "string" && UUID_RE.test(value);
+}
+
+export function assertUuid(value: string, label = "session ID"): string {
+  if (!isValidUuid(value)) {
+    throw new Error(`Invalid ${label} "${value}" (expected UUID)`);
+  }
+  return value;
 }
 
 export function isValidHandle(value: unknown): value is string {
@@ -142,6 +164,59 @@ export function writeFileAtomic(filePath: string, content: string, mode = 0o600)
   writeFileSync(tmp, content, { mode, encoding: "utf8" });
   chmodSync(tmp, mode);
   renameSync(tmp, filePath);
+}
+
+export function appendPrivateJsonl(filePath: string, entry: unknown): void {
+  ensurePrivateDir(dirname(filePath));
+  const fd = openSync(filePath, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW, 0o600);
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) throw new Error(`Not a regular file: ${filePath}`);
+    if (typeof process.getuid === "function" && st.uid !== process.getuid()) {
+      throw new Error(`File not owned by current user: ${filePath}`);
+    }
+    if ((st.mode & 0o077) !== 0) {
+      fchmodSync(fd, 0o600);
+    }
+    const buf = Buffer.from(`${JSON.stringify(entry)}\n`, "utf8");
+    let offset = 0;
+    while (offset < buf.length) {
+      offset += writeSync(fd, buf, offset, buf.length - offset);
+    }
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export function readLeadSession(agent: string, home = tiloriHome()): string | null {
+  const path = leadSessionPath(agent, home);
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  } catch (err: any) {
+    if (err?.code === "ENOENT") return null;
+    throw err;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) throw new Error(`Lead session file is not a regular file: ${path}`);
+    if (typeof process.getuid === "function" && st.uid !== process.getuid()) {
+      throw new Error(`Lead session file not owned by current user: ${path}`);
+    }
+    if ((st.mode & 0o077) !== 0) {
+      throw new Error(`Lead session file permissions too open (expected 0600): ${path}`);
+    }
+    const id = readFileSync(fd, "utf8").trim();
+    return assertUuid(id, "saved session ID");
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export function writeLeadSession(agent: string, sessionId: string, home = tiloriHome()): void {
+  assertHandle(agent);
+  assertUuid(sessionId, "session ID");
+  writeFileAtomic(leadSessionPath(agent, home), `${sessionId}\n`, 0o600);
 }
 
 export function readConfig(home = tiloriHome()): TiloriConfig {
