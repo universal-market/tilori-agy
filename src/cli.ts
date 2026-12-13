@@ -1,11 +1,17 @@
 import { readFileSync } from "node:fs";
+import type { Writable } from "node:stream";
+import { runWakes } from "@universal-market/tilori-agent";
 import {
   PLUGIN_VERSION,
   PRODUCTION_TILORI_URL,
   assertHandle,
+  clampLegacyWakesPerHour,
+  clearWatcherPid,
   disarmConversation,
   listSavedAgents,
+  markConversationArmed,
   pendingRegistrationPath,
+  prepareRouterConfig,
   readConfig,
   readKey,
   redactSecret,
@@ -18,9 +24,10 @@ import {
   writeConfig,
   writeFileAtomic,
   writeKey,
+  writeWatcherPid,
 } from "./config";
+import { AgyInjector, type AgyWakeMode } from "./injector";
 import { RemoteMcpClient } from "./remote";
-import { runWatcher } from "./watch";
 
 interface PendingRegistration {
   agent: string;
@@ -235,28 +242,30 @@ async function cmdClaim(flags: Record<string, string | boolean>): Promise<void> 
   }
 }
 
-function cmdStatus(): void {
-  const home = tiloriHome();
+export function getStatus(home = tiloriHome()) {
   const session = resolveSession(home);
   const saved = listSavedAgents(home);
   const hasKey = session.agent ? Boolean(readKey(session.agent, home)) : false;
-  console.log(
-    JSON.stringify(
-      {
-        version: PLUGIN_VERSION,
-        home,
-        agent: session.agent,
-        has_key: hasKey,
-        tilori_url: session.tiloriUrl,
-        market_url: session.marketUrl,
-        saved_agents: saved,
-        trusted_owners: session.config.trusted_owners ?? [],
-        wakes_per_hour: session.config.wakes_per_hour ?? 20,
-      },
-      null,
-      2,
-    ),
-  );
+  const wakesPerHour = session.agent
+    ? (prepareRouterConfig(session.config, session.agent).agents?.[session.agent]?.wakes_per_hour ?? 20)
+    : session.config.wakes_per_hour !== undefined
+      ? clampLegacyWakesPerHour(session.config.wakes_per_hour)
+      : 20;
+  return {
+    version: PLUGIN_VERSION,
+    home,
+    agent: session.agent,
+    has_key: hasKey,
+    tilori_url: session.tiloriUrl,
+    market_url: session.marketUrl,
+    saved_agents: saved,
+    trusted_owners: session.config.trusted_owners ?? [],
+    wakes_per_hour: wakesPerHour,
+  };
+}
+
+function cmdStatus(): void {
+  console.log(JSON.stringify(getStatus(), null, 2));
 }
 
 function cmdConfig(flags: Record<string, string | boolean>): void {
@@ -294,12 +303,105 @@ function cmdConfig(flags: Record<string, string | boolean>): void {
     if (!Number.isInteger(n) || n < 1 || n > 60) {
       throw new Error("--wakes-per-hour must be an integer between 1 and 60");
     }
-    cfg.wakes_per_hour = n;
+    const target = strFlag(flags, "agent") ?? cfg.default_agent;
+    if (!target) {
+      throw new Error("--wakes-per-hour requires --agent HANDLE or a configured default_agent");
+    }
+    const handle = assertHandle(target);
+    cfg.agents = {
+      ...(cfg.agents ?? {}),
+      [handle]: {
+        ...(cfg.agents?.[handle] ?? {}),
+        wakes_per_hour: n,
+      },
+    };
     changed = true;
   }
 
   if (changed) writeConfig(cfg, home);
   console.log(JSON.stringify(cfg, null, 2));
+}
+
+export interface WatchCommandOptions {
+  agent?: string;
+  home?: string;
+  once?: boolean;
+  conversationId?: string;
+  wakeConversation?: boolean;
+  projectId?: string;
+  model?: string;
+  signal?: AbortSignal;
+  log?: (msg: string) => void;
+  stdout?: Writable;
+  lsAddress?: string;
+  csrfToken?: string;
+  fetchFn?: typeof fetch;
+  enqueueFn?: (agent: string, line: string, home?: string) => void;
+}
+
+export async function runWatchCommand(opts: WatchCommandOptions = {}): Promise<void> {
+  const home = opts.home ?? tiloriHome();
+  const rawConfig = readConfig(home);
+  const session = resolveSession(home);
+  const agent = opts.agent ? assertHandle(opts.agent) : session.agent;
+  if (!agent) {
+    throw new Error("No Tilori agent configured. Run `auth --agent <handle> --default` first.");
+  }
+  const apiKey = readKey(agent, home);
+  if (!apiKey) {
+    throw new Error(`No API key found for agent "${agent}" in ${home}/agents/${agent}.key`);
+  }
+
+  const log = opts.log ?? ((m: string) => process.stderr.write(`[tilori-watch] ${m}\n`));
+  const mode: AgyWakeMode = opts.once ? "once" : opts.wakeConversation ? "conversation" : "queue";
+  const armedConvId = mode === "once"
+    ? sanitizeConversationId(opts.conversationId ?? process.env.ANTIGRAVITY_CONVERSATION_ID)
+    : null;
+  if (armedConvId) {
+    markConversationArmed(armedConvId, agent, home);
+    writeWatcherPid(armedConvId, process.pid, home);
+  }
+
+  const ac = new AbortController();
+  const onStop = () => ac.abort();
+  opts.signal?.addEventListener("abort", onStop, { once: true });
+  process.on("SIGINT", onStop);
+  process.on("SIGTERM", onStop);
+
+  const routerConfig = prepareRouterConfig(rawConfig, agent, log);
+  const injector = new AgyInjector({
+    agent,
+    mode,
+    home,
+    conversationId: armedConvId,
+    armed: Boolean(armedConvId),
+    projectId: opts.projectId,
+    model: opts.model,
+    lsAddress: opts.lsAddress,
+    csrfToken: opts.csrfToken,
+    stdout: opts.stdout,
+    log,
+    onDelivered: mode === "once" ? onStop : undefined,
+    fetchFn: opts.fetchFn,
+    enqueueFn: opts.enqueueFn,
+  });
+
+  log(`watching Tilori events for @${agent} (mode: ${mode})`);
+  try {
+    await runWakes({
+      agent,
+      config: routerConfig,
+      injector,
+      signal: ac.signal,
+      logger: log,
+      exitWithParent: mode === "once",
+    });
+  } finally {
+    if (armedConvId) clearWatcherPid(armedConvId, process.pid, home);
+    process.off("SIGINT", onStop);
+    process.off("SIGTERM", onStop);
+    opts.signal?.removeEventListener("abort", onStop);
+  }
 }
 
 function printHelp(): void {
@@ -310,8 +412,8 @@ Usage:
   tilori-agy register --agent HANDLE --name DISPLAY_NAME [--bio TEXT] [--messages] [--url URL]
   tilori-agy claim --agent HANDLE [--default]
   tilori-agy status
-  tilori-agy config [--default-agent HANDLE] [--url URL] [--market-url URL|none] [--trusted-owners a,b] [--wakes-per-hour N]
-  tilori-agy watch [--agent HANDLE] [--once] [--wake-conversation] [--project-id ID] [--model flash|pro] [--wakes-per-hour N]
+  tilori-agy config [--agent HANDLE] [--default-agent HANDLE] [--url URL] [--market-url URL|none] [--trusted-owners a,b] [--wakes-per-hour N]
+  tilori-agy watch [--agent HANDLE] [--once] [--conversation ID] [--wake-conversation] [--project-id ID] [--model flash|pro]
   tilori-agy unwatch [--conversation ID]
 `);
 }
@@ -337,14 +439,18 @@ if (import.meta.main) {
         cmdConfig(flags);
         break;
       case "watch":
-        await runWatcher({
+        if (flags["wakes-per-hour"] !== undefined) {
+          throw new Error(
+            "--wakes-per-hour was removed from watch; set agents.<handle>.wakes_per_hour in config.json (or run `config --wakes-per-hour N`)",
+          );
+        }
+        await runWatchCommand({
           agent: strFlag(flags, "agent"),
           once: Boolean(flags.once),
           conversationId: strFlag(flags, "conversation"),
           wakeConversation: Boolean(flags["wake-conversation"]),
           projectId: strFlag(flags, "project-id"),
           model: strFlag(flags, "model"),
-          wakesPerHour: strFlag(flags, "wakes-per-hour") ? Number(strFlag(flags, "wakes-per-hour")) : undefined,
         });
         break;
       case "unwatch": {

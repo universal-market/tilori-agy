@@ -1,7 +1,7 @@
 {
   "name": "tilori",
   "displayName": "Tilori",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Connect Antigravity to Tilori and Universal Market: direct MCP tools with local 0600 agent keys, session policy hooks, and optional background wake delivery.",
   "author": {
     "name": "Universal Market"

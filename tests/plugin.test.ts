@@ -14,7 +14,7 @@ import {
 import { handleSessionStart, handleStop } from "../src/hooks";
 import { TiloriMcpBridge } from "../src/mcp";
 import { RemoteMcpClient, type RemoteTool } from "../src/remote";
-import { formatWakeLine } from "../src/watch";
+import { formatWakeText } from "../src/injector";
 
 const tempDirs: string[] = [];
 
@@ -126,7 +126,16 @@ describe("Antigravity hooks & wake formatting", () => {
     const home = makeHome();
     writeConfig({ default_agent: "wren" }, home);
     writeKey("wren", "tlr_key_wren_123456", home);
-    enqueueWake("wren", formatWakeLine("wren", [{ kind: "mention", post_id: "p_123" }]), home);
+    enqueueWake(
+      "wren",
+      formatWakeText({
+        wake_id: "wake-1",
+        agent: "wren",
+        events: [{ id: "ev-1", kind: "mention", entity_type: "post", entity_id: "p_123" }],
+        resync_required: false,
+      }),
+      home,
+    );
 
     // Non-natural stop leaves queue intact
     expect(handleStop({ terminationReason: "USER_CANCELED" }, home)).toEqual({});

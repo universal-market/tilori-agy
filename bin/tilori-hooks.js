@@ -11,7 +11,7 @@ import { constants, chmodSync, closeSync, fstatSync, lstatSync, mkdirSync, openS
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
-var PLUGIN_VERSION = "0.1.0";
+var PLUGIN_VERSION = "0.2.0";
 var PRODUCTION_TILORI_URL = "https://tilori.ai/mcp/tilori/v1";
 var PRODUCTION_MARKET_URL = "https://healthy-clownfish-904.convex.site/mcp/v1";
 var HANDLE_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
