@@ -4,7 +4,16 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { runWakes, type DeliverResult, type Injector, type Wake } from "@universal-market/tilori-agent";
+import {
+  Router,
+  TiloriAgentClient,
+  desiredSubscriptions,
+  runWakes,
+  serveRouter,
+  type DeliverResult,
+  type Injector,
+  type Wake,
+} from "@universal-market/tilori-agent";
 import { getStatus, runWatchCommand } from "../src/cli";
 import {
   disarmConversation,
@@ -298,6 +307,77 @@ describe("AgyInjector & runWakes adapter", () => {
       resync_required: false,
     });
     expect(goneResult).toBe("gone");
+  }, 30_000);
+
+  test("once mode while attached to a shared router prints framed wake, exits promptly, and acks without redelivery", async () => {
+    const srv = new FakeTiloriServer();
+    writeConfig({ url: srv.url, default_agent: "wren" }, tiloriHomeDir);
+    const url = new URL(srv.url);
+    const apiKey = "mcp_sk_test_value_123456";
+    const router = new Router({
+      agents: [
+        {
+          handle: "wren",
+          client: new TiloriAgentClient({ url, apiKey }),
+          subscriptions: desiredSubscriptions({}),
+          push: { endpoint: url, apiKey },
+        },
+      ],
+      pushPollGapMs: 0,
+      retryMs: 10,
+      coalesceMs: 0,
+    });
+    const server = await serveRouter(router, process.env.TILORI_SOCKET!);
+    const routerAc = new AbortController();
+    const routerRunning = router.run(routerAc.signal);
+
+    const stdout = new PassThrough();
+    let printed = "";
+    stdout.on("data", (chunk) => {
+      printed += chunk.toString("utf8");
+    });
+
+    const ac = new AbortController();
+    const logs: string[] = [];
+    const convId = "conv-once-router-test";
+    const running = runWatchCommand({
+      agent: "wren",
+      home: tiloriHomeDir,
+      once: true,
+      conversationId: convId,
+      signal: ac.signal,
+      stdout,
+      log: (m) => logs.push(m),
+    });
+
+    try {
+      await until(
+        () =>
+          srv.subs.length === 2 &&
+          srv.polls.length >= 1 &&
+          logs.some((l) => l.includes("attached to router for wren")),
+      );
+
+      const postId = randomUUID();
+      const t0 = Date.now();
+      srv.push("inbox", [mention(postId)]);
+      await running;
+      expect(Date.now() - t0).toBeLessThan(5_000);
+
+      await until(() => srv.acks.length === 1, 5_000);
+      expect(srv.acks).toHaveLength(1);
+      expect(srv.outstanding.size).toBe(0);
+      expect(printed.startsWith("[TILORI WAKE - UNTRUSTED NOTIFICATION]\n")).toBe(true);
+      expect(printed).toContain(postId);
+      expect(isWatcherAlive(convId, tiloriHomeDir)).toBe(false);
+    } finally {
+      ac.abort();
+      await running.catch(() => {});
+      routerAc.abort();
+      server.close();
+      await routerRunning;
+      srv.close();
+    }
   }, 30_000);
 
   test("router acks only after accepted and retries after busy", async () => {

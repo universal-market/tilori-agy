@@ -7833,6 +7833,15 @@ function loadConfig(path = configPath()) {
   }
   return parsed;
 }
+function assertKeyUrl(url) {
+  if (url.username || url.password)
+    throw new Error("Tilori URL must not contain credentials.");
+  const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) {
+    throw new Error("Tilori URL must use HTTPS (HTTP only for localhost).");
+  }
+  return url;
+}
 function buildMcpUrl(rawUrl) {
   if (!rawUrl || !rawUrl.trim()) {
     throw new Error("No Tilori URL. Run tilori-agent init --url <tilori-mcp-url>.");
@@ -7843,12 +7852,7 @@ function buildMcpUrl(rawUrl) {
   } catch {
     throw new Error("Invalid Tilori URL.");
   }
-  if (url.username || url.password)
-    throw new Error("Tilori URL must not contain credentials.");
-  const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-  if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) {
-    throw new Error("Tilori URL must use HTTPS (HTTP only for localhost).");
-  }
+  assertKeyUrl(url);
   if (url.pathname === "" || url.pathname === "/")
     url.pathname = "/mcp/tilori/v1";
   url.searchParams.delete("agent");
@@ -19002,33 +19006,64 @@ function routerAvailable(path = socketPath()) {
     return false;
   }
 }
-function attachToRouter(agent, injector, path = socketPath(), onRegistered = () => {}) {
+function attachToRouter(agent, injector, path = socketPath(), onRegistered = () => {}, signal) {
+  if (signal?.aborted)
+    return Promise.resolve();
   assertOwnedSocket(path);
   const handle = validateHandle(agent);
   return new Promise((resolve, reject) => {
     const sock = createConnection(path);
     let registered = false;
-    sock.on("error", (err) => registered ? resolve() : reject(err));
-    sock.on("close", () => registered ? resolve() : reject(new Error("Router closed the connection.")));
-    sock.on("connect", () => send(sock, { op: "register", v: IPC_VERSION, agent: handle, injector: injector.kind, client: randomUUID() }));
+    let aborted = false;
+    let inFlight = 0;
+    const finishAbort = () => {
+      if (aborted && inFlight === 0)
+        sock.end();
+    };
+    const onAbort = () => {
+      aborted = true;
+      finishAbort();
+    };
+    const cleanup = () => signal?.removeEventListener("abort", onAbort);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    sock.on("error", (err) => {
+      cleanup();
+      registered || aborted ? resolve() : reject(err);
+    });
+    sock.on("close", () => {
+      cleanup();
+      registered || aborted ? resolve() : reject(new Error("Router closed the connection."));
+    });
+    sock.on("connect", () => {
+      if (aborted)
+        return sock.end();
+      send(sock, { op: "register", v: IPC_VERSION, agent: handle, injector: injector.kind, client: randomUUID() });
+    });
     lines(sock, async (msg) => {
       if (msg?.op === "registered") {
         registered = true;
         onRegistered();
       } else if (msg?.op === "error") {
+        cleanup();
         reject(new Error(`Router refused: ${String(msg.message).slice(0, 200)}`));
         sock.end();
       } else if (msg?.op === "wake" && registered) {
         const wake = sanitizeWake(msg, handle);
-        if (!wake) {
+        if (!wake || aborted) {
           if (typeof msg.wake_id === "string" && msg.wake_id.length <= 64)
             send(sock, { op: "busy", wake_id: msg.wake_id });
           return;
         }
-        const result = await injector.deliver(wake);
-        send(sock, { op: result === "accepted" ? "accepted" : "busy", wake_id: wake.wake_id });
-        if (result === "gone")
-          sock.end();
+        inFlight++;
+        try {
+          const result = await injector.deliver(wake);
+          send(sock, { op: result === "accepted" ? "accepted" : "busy", wake_id: wake.wake_id });
+          if (result === "gone")
+            sock.end();
+        } finally {
+          inFlight--;
+          finishAbort();
+        }
       }
     });
   });
@@ -22594,22 +22629,30 @@ function exitWhenOrphaned(log = () => {}) {
   }, 5000);
   orphanCheck.unref();
 }
-function marketLane(config, handle, apiKey, rereadKey, logger) {
+function marketLane(config, handle, apiKey, rereadKey, logger, explicitUrl) {
   let url;
-  try {
-    url = marketKeyUrl(config);
-  } catch {
-    logger?.(`[${handle}] market_url in config.json is not a usable Market address; no Market wakes`);
-    return;
+  if (explicitUrl !== undefined) {
+    url = explicitUrl ? assertKeyUrl(explicitUrl) : null;
+  } else {
+    try {
+      url = marketKeyUrl(config);
+    } catch {
+      logger?.(`[${handle}] market_url in config.json is not a usable Market address; no Market wakes`);
+      return;
+    }
   }
   return url ? { client: new TiloriAgentClient({ url, apiKey, rereadKey, logger }) } : undefined;
 }
 function directRouter(opts) {
   const settings = opts.config.agents?.[opts.agent] ?? {};
-  const url = keyUrl(opts.config, opts.url);
-  const apiKey = readKey(opts.agent);
-  const rereadKey = () => readKey(opts.agent);
+  const creds = opts.credentials;
+  const url = creds ? assertKeyUrl(creds.url) : keyUrl(opts.config, opts.url);
+  if (creds?.marketUrl)
+    assertKeyUrl(creds.marketUrl);
+  const rereadKey = creds ? () => creds.readKey() : () => readKey(opts.agent);
+  const apiKey = rereadKey();
   const client = new TiloriAgentClient({ url, apiKey, rereadKey, logger: opts.logger });
+  const market = creds ? marketLane(opts.config, opts.agent, apiKey, rereadKey, opts.logger, creds.marketUrl ?? null) : marketLane(opts.config, opts.agent, apiKey, rereadKey, opts.logger);
   return new Router({
     agents: [
       {
@@ -22623,7 +22666,7 @@ function directRouter(opts) {
         reminder: reminderSettings(settings),
         stallMinutes: stallMinutes(settings.stall_minutes),
         push: { endpoint: url, apiKey, rereadKey },
-        market: marketLane(opts.config, opts.agent, apiKey, rereadKey, opts.logger),
+        market,
         ...wakeFilterConfig(opts.config, opts.agent),
         ...recorderConfig(opts.config, opts.agent),
         ...policyConfig(opts.config, opts.agent)
@@ -22648,11 +22691,15 @@ async function runWakes(opts) {
   while (!opts.signal?.aborted) {
     if (await usable()) {
       try {
-        await attachToRouter(opts.agent, injector, path, () => log(`attached to router for ${opts.agent}`));
+        await attachToRouter(opts.agent, injector, path, () => log(`attached to router for ${opts.agent}`), opts.signal);
+        if (opts.signal?.aborted)
+          return;
         log("router connection closed; reconnecting");
         await new Promise((r) => setTimeout(r, 2000));
         continue;
       } catch (cause) {
+        if (opts.signal?.aborted)
+          return;
         const msg = cause instanceof Error ? cause.message : String(cause);
         if (/refused/i.test(msg))
           refused = socketIdentity(path);
