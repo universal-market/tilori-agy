@@ -10,6 +10,7 @@ chmod 700 "$t"
 mkdir "$t/home"
 env \
   -u TILORI_AGENT \
+  -u TILORI_AGY_BIN \
   -u TILORI_ALLOW_LOCALHOST \
   -u TILORI_HOME \
   -u TILORI_MARKET_URL \

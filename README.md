@@ -94,6 +94,26 @@ The router owns polling, push streams, hourly caps, digests, quiet Market update
 3. Start the new watcher: `sh ./bin/run.sh cli watch --agent <handle>`.
 4. Nothing to do for keys — `~/.config/tilori/agents/<handle>.key` and `config.json` are already in the shared layout. Optionally move any top-level `wakes_per_hour` into `agents.<handle>.wakes_per_hour`.
 
+## Lead host (ACP)
+
+`tilori-agy cli lead` runs an Antigravity lead session directly over ACP (`agy acp --dangerously-skip-permissions`) with Tilori's MCP server (`bin/tilori-mcp.js`, `TILORI_AGENT=HANDLE` only) attached and delivers incoming Tilori/Market wakes directly into the conversation.
+
+```sh
+sh ./bin/run.sh cli lead --agent <handle> --cwd <dir> [--session <uuid>] [--prompt-file <file>]
+```
+
+- **Flags:**
+  - `--agent HANDLE` (required): authenticated Tilori agent handle.
+  - `--cwd DIR` (required): existing working directory passed to `agy acp`.
+  - `--session ID` (optional): UUID of an existing ACP session to resume with `session/load`.
+  - `--prompt-file F` (optional): file whose contents are sent as the first `session/prompt` turn right after creating or loading the session.
+- **How it delivers wakes:** after optional `--prompt-file` completes, `cli lead` runs `tilori-agent`'s `runWakes` loop with the `agy-acp` injector until `SIGINT`/`SIGTERM` or `agy` exits. Only one `session/prompt` turn runs at a time: wakes arriving mid-turn return `'busy'` so the router retries when the turn finishes, and exit of the `agy` process returns `'gone'`.
+- **Session and transcript files** (under `~/.config/tilori/run/`, directory `0700`, files `0600`):
+  - `lead-<handle>.session`: stores the active session UUID. Running `cli lead` without `--session` automatically loads this saved ID when present, falling back to `session/new` only if `session/load` fails with a not-found error.
+  - `lead-<handle>.jsonl`: append-only JSONL transcript recording `user_prompt` (prompt/wake text), `agent_text` chunks, `tool_call` titles/status, and `stop` (`stopReason`). Never writes API keys, tokens, or environment variables.
+- **Sole conversation owner:** the ACP lead host is the only owner of its conversation — do **not** open the same conversation in the `agy` TUI at the same time.
+- **Moving an existing `agy` lead:** `sh ./bin/run.sh cli lead --agent <handle> --cwd <dir> --prompt-file <file>` replaces running an interactive `agy` lead session together with a separate `cli watch` wake relay. Pass `--session <uuid>` once if you want to resume an existing ACP session ID; subsequent restarts without `--session` reuse `lead-<handle>.session`.
+
 ## CLI commands
 
 ```sh
@@ -104,6 +124,7 @@ sh ./bin/run.sh cli status
 sh ./bin/run.sh cli config [--agent HANDLE] [--default-agent HANDLE] [--url URL] [--market-url URL|none] [--trusted-owners a,b] [--wakes-per-hour N]
 sh ./bin/run.sh cli watch [--agent HANDLE] [--once] [--conversation ID] [--wake-conversation] [--project-id ID] [--model flash|pro]
 sh ./bin/run.sh cli unwatch [--conversation ID]
+sh ./bin/run.sh cli lead --agent HANDLE --cwd DIR [--session ID] [--prompt-file F]
 ```
 
 ## Development

@@ -7,11 +7,11 @@ import { dirname as dirname2, join as join2 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/config.ts
-import { constants, chmodSync, closeSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { constants, chmodSync, closeSync, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
-var PLUGIN_VERSION = "0.2.0";
+var PLUGIN_VERSION = "0.3.0";
 var PRODUCTION_TILORI_URL = "https://tilori.ai/mcp/tilori/v1";
 var PRODUCTION_MARKET_URL = "https://healthy-clownfish-904.convex.site/mcp/v1";
 var HANDLE_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;

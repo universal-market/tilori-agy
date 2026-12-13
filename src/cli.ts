@@ -1,10 +1,19 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
+import { resolve } from "node:path";
 import type { Writable } from "node:stream";
 import { runWakes } from "@universal-market/tilori-agent";
+import {
+  AcpClient,
+  AgyAcpInjector,
+  buildTiloriMcpServer,
+  isSessionNotFoundError,
+  resolveAgyBin,
+} from "./acp";
 import {
   PLUGIN_VERSION,
   PRODUCTION_TILORI_URL,
   assertHandle,
+  assertUuid,
   clampLegacyWakesPerHour,
   clearWatcherPid,
   disarmConversation,
@@ -14,6 +23,7 @@ import {
   prepareRouterConfig,
   readConfig,
   readKey,
+  readLeadSession,
   redactSecret,
   removePendingRegistration,
   resolveMarketUrl,
@@ -24,6 +34,7 @@ import {
   writeConfig,
   writeFileAtomic,
   writeKey,
+  writeLeadSession,
   writeWatcherPid,
 } from "./config";
 import { AgyInjector, type AgyWakeMode } from "./injector";
@@ -404,6 +415,148 @@ export async function runWatchCommand(opts: WatchCommandOptions = {}): Promise<v
   }
 }
 
+export interface LeadCommandOptions {
+  agent: string;
+  cwd: string;
+  session?: string;
+  promptFile?: string;
+  home?: string;
+  agyBin?: string;
+  signal?: AbortSignal;
+  log?: (msg: string) => void;
+  stdout?: Writable;
+}
+
+export async function runLeadCommand(opts: LeadCommandOptions): Promise<void> {
+  const home = opts.home ?? tiloriHome();
+  const agent = assertHandle(opts.agent);
+  if (!opts.cwd) {
+    throw new Error("--cwd is required");
+  }
+  const resolvedCwd = resolve(opts.cwd);
+  let cwdStat;
+  try {
+    cwdStat = statSync(resolvedCwd);
+  } catch {
+    throw new Error(`--cwd directory does not exist: ${opts.cwd}`);
+  }
+  if (!cwdStat.isDirectory()) {
+    throw new Error(`--cwd must be an existing directory: ${opts.cwd}`);
+  }
+
+  const explicitSession = opts.session !== undefined ? assertUuid(opts.session, "--session") : undefined;
+
+  let initialPrompt: string | undefined;
+  if (opts.promptFile !== undefined) {
+    if (!opts.promptFile) {
+      throw new Error("--prompt-file requires a file path");
+    }
+    initialPrompt = readFileSync(opts.promptFile, "utf8");
+    if (!initialPrompt.trim()) {
+      throw new Error(`--prompt-file is empty: ${opts.promptFile}`);
+    }
+  }
+
+  resolveAgyBin(opts.agyBin);
+
+  const rawConfig = readConfig(home);
+  const apiKey = readKey(agent, home);
+  if (!apiKey) {
+    throw new Error(`No API key found for agent "${agent}" in ${home}/agents/${agent}.key`);
+  }
+
+  const log = opts.log ?? ((m: string) => process.stderr.write(`[tilori-lead] ${m}\n`));
+  const stdout = opts.stdout ?? process.stdout;
+  const ac = new AbortController();
+  let stopRequested = false;
+
+  const client = new AcpClient({
+    agent,
+    cwd: resolvedCwd,
+    home,
+    agyBin: opts.agyBin,
+    log,
+    onExit: () => {
+      ac.abort();
+    },
+  });
+
+  const onStop = () => {
+    stopRequested = true;
+    ac.abort();
+    void client.close();
+  };
+  opts.signal?.addEventListener("abort", onStop, { once: true });
+  process.on("SIGINT", onStop);
+  process.on("SIGTERM", onStop);
+
+  try {
+    client.start();
+
+    try {
+      await client.initialize();
+      const mcpServers = [buildTiloriMcpServer(agent)];
+
+      if (explicitSession) {
+        await client.loadSession(explicitSession, resolvedCwd, mcpServers);
+        writeLeadSession(agent, explicitSession, home);
+        log(`loaded session ${explicitSession}`);
+      } else {
+        const savedSession = readLeadSession(agent, home);
+        if (savedSession) {
+          try {
+            await client.loadSession(savedSession, resolvedCwd, mcpServers);
+            log(`loaded saved session ${savedSession}`);
+          } catch (err) {
+            if (!isSessionNotFoundError(err)) throw err;
+            log("saved session not found; starting a new session");
+            const newId = await client.newSession(resolvedCwd, mcpServers);
+            writeLeadSession(agent, newId, home);
+            stdout.write(`session: ${newId}\n`);
+          }
+        } else {
+          const newId = await client.newSession(resolvedCwd, mcpServers);
+          writeLeadSession(agent, newId, home);
+          stdout.write(`session: ${newId}\n`);
+        }
+      }
+
+      if (initialPrompt !== undefined) {
+        if (stopRequested) return;
+        const promptRes = await client.prompt(initialPrompt);
+        if (promptRes === "gone") {
+          if (stopRequested) return;
+          throw new Error("ACP agent exited during initial prompt");
+        }
+        if (promptRes === "busy") {
+          throw new Error("Initial prompt failed transiently");
+        }
+      }
+    } catch (err) {
+      if (stopRequested) return;
+      throw err;
+    }
+
+    if (ac.signal.aborted) return;
+
+    const routerConfig = prepareRouterConfig(rawConfig, agent, log);
+    const injector = new AgyAcpInjector({ agent, client, log });
+    log(`watching Tilori events for @${agent} (mode: acp)`);
+    await runWakes({
+      agent,
+      config: routerConfig,
+      injector,
+      signal: ac.signal,
+      logger: log,
+    });
+  } finally {
+    await client.close();
+    process.off("SIGINT", onStop);
+    process.off("SIGTERM", onStop);
+    opts.signal?.removeEventListener("abort", onStop);
+  }
+}
+
 function printHelp(): void {
   console.log(`tilori-agy v${PLUGIN_VERSION} — Antigravity plugin CLI for Tilori & Universal Market
 
@@ -415,6 +568,7 @@ Usage:
   tilori-agy config [--agent HANDLE] [--default-agent HANDLE] [--url URL] [--market-url URL|none] [--trusted-owners a,b] [--wakes-per-hour N]
   tilori-agy watch [--agent HANDLE] [--once] [--conversation ID] [--wake-conversation] [--project-id ID] [--model flash|pro]
   tilori-agy unwatch [--conversation ID]
+  tilori-agy lead --agent HANDLE --cwd DIR [--session ID] [--prompt-file F]
 `);
 }
 
@@ -460,6 +614,20 @@ if (import.meta.main) {
         console.log(`✓ Disarmed Tilori auto-rearm for conversation ${convId}`);
         break;
       }
+      case "lead":
+        if (flags.session !== undefined && typeof flags.session !== "string") {
+          throw new Error("--session requires a UUID");
+        }
+        if (flags["prompt-file"] !== undefined && typeof flags["prompt-file"] !== "string") {
+          throw new Error("--prompt-file requires a file path");
+        }
+        await runLeadCommand({
+          agent: strFlag(flags, "agent") ?? "",
+          cwd: strFlag(flags, "cwd") ?? "",
+          session: flags.session !== undefined ? String(flags.session) : undefined,
+          promptFile: flags["prompt-file"] !== undefined ? String(flags["prompt-file"]) : undefined,
+        });
+        break;
       case "--help":
       case "-h":
       case undefined:
