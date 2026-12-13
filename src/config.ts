@@ -3,12 +3,23 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 
-export const PLUGIN_VERSION = "0.1.0";
+import type { TiloriConfig as RouterTiloriConfig } from "@universal-market/tilori-agent";
+
+export const PLUGIN_VERSION = "0.2.0";
 export const PRODUCTION_TILORI_URL = "https://tilori.ai/mcp/tilori/v1";
 export const PRODUCTION_MARKET_URL = "https://healthy-clownfish-904.convex.site/mcp/v1";
 
 const HANDLE_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const MAX_QUEUE_BYTES = 256 * 1024;
+
+export interface AgentSettings {
+  wakes_per_hour?: number;
+  direct_wakes_per_hour?: number;
+  pause_seconds?: number;
+  post_wake_minutes?: number;
+  stall_minutes?: number;
+  [key: string]: unknown;
+}
 
 export interface TiloriConfig {
   url?: string;
@@ -16,7 +27,9 @@ export interface TiloriConfig {
   default_agent?: string;
   trusted_owners?: string[];
   trust_server?: boolean;
+  /** @deprecated Moved to `agents.<handle>.wakes_per_hour`. */
   wakes_per_hour?: number;
+  agents?: Record<string, AgentSettings>;
   [key: string]: unknown;
 }
 
@@ -159,7 +172,55 @@ export function readConfig(home = tiloriHome()): TiloriConfig {
   }
 }
 
+export function clampLegacyWakesPerHour(value: unknown): number {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 20;
+  return Math.max(1, Math.min(60, Math.trunc(n)));
+}
+
+/**
+ * Build an in-memory tilori-agent config from config.json without ever rewriting
+ * the file on disk. If legacy top-level `wakes_per_hour` is set and
+ * `agents.<agent>.wakes_per_hour` is not, carries the clamped value over in
+ * memory for `agent` and logs one fixed-words line.
+ */
+export function prepareRouterConfig(
+  rawConfig: TiloriConfig,
+  agent: string,
+  log: (msg: string) => void = () => {},
+): RouterTiloriConfig {
+  assertHandle(agent);
+  const existingAgents =
+    rawConfig.agents && typeof rawConfig.agents === "object" && !Array.isArray(rawConfig.agents)
+      ? rawConfig.agents
+      : {};
+  const currentAgent = existingAgents[agent];
+  const agentSettings: AgentSettings =
+    currentAgent && typeof currentAgent === "object" && !Array.isArray(currentAgent)
+      ? { ...currentAgent }
+      : {};
+
+  const agents: Record<string, AgentSettings> = {
+    ...existingAgents,
+    [agent]: agentSettings,
+  };
+
+  if (rawConfig.wakes_per_hour !== undefined && agentSettings.wakes_per_hour === undefined) {
+    agentSettings.wakes_per_hour = clampLegacyWakesPerHour(rawConfig.wakes_per_hour);
+    log(
+      `top-level wakes_per_hour in config.json has moved to agents.${agent}.wakes_per_hour; using legacy value in memory (config.json unchanged)`,
+    );
+  }
+
+  return {
+    ...(rawConfig as unknown as RouterTiloriConfig),
+    url: typeof rawConfig.url === "string" && rawConfig.url.trim() ? rawConfig.url : PRODUCTION_TILORI_URL,
+    agents: agents as RouterTiloriConfig["agents"],
+  };
+}
+
 export function writeConfig(config: TiloriConfig, home = tiloriHome()): void {
+  ensurePrivateDir(home);
   writeFileAtomic(configPath(home), `${JSON.stringify(config, null, 2)}\n`, 0o600);
 }
 
@@ -193,6 +254,8 @@ export function writeKey(agent: string, apiKey: string, home = tiloriHome()): vo
   if (!trimmed || /\s/.test(trimmed)) {
     throw new Error("API key must be a non-empty token without whitespace");
   }
+  ensurePrivateDir(home);
+  ensurePrivateDir(agentsDir(home));
   writeFileAtomic(keyPath(agent, home), `${trimmed}\n`, 0o600);
 }
 
