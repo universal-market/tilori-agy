@@ -90,6 +90,8 @@ interface PendingRpc {
   reject: (err: Error) => void;
 }
 
+const EXIT_CLOSE_GRACE_MS = 1500;
+
 export class AcpClient {
   private readonly agent: string;
   private readonly cwd: string;
@@ -110,6 +112,7 @@ export class AcpClient {
   private exitSignal: NodeJS.Signals | null = null;
   private closePromise: Promise<void> | null = null;
   private resolveClosed: (() => void) | null = null;
+  private exitGraceTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(opts: AcpClientOptions) {
     this.agent = assertHandle(opts.agent);
@@ -161,6 +164,7 @@ export class AcpClient {
     });
 
     child.on("error", (err) => {
+      this.clearExitGraceTimer();
       this.markExited(null, null, err);
     });
 
@@ -169,9 +173,18 @@ export class AcpClient {
       this.inFlight = false;
       this.exitCode = code;
       this.exitSignal = signal;
+      this.clearExitGraceTimer();
+      if (!this.closed) {
+        this.exitGraceTimer = setTimeout(() => {
+          this.exitGraceTimer = null;
+          this.markExited(code, signal);
+        }, EXIT_CLOSE_GRACE_MS);
+        this.exitGraceTimer.unref();
+      }
     });
 
     child.on("close", (code, signal) => {
+      this.clearExitGraceTimer();
       const remOut = (stdoutBuf + stdoutDecoder.end()).trim();
       if (remOut) {
         for (const line of remOut.split("\n")) {
@@ -184,7 +197,15 @@ export class AcpClient {
     });
   }
 
+  private clearExitGraceTimer(): void {
+    if (this.exitGraceTimer) {
+      clearTimeout(this.exitGraceTimer);
+      this.exitGraceTimer = null;
+    }
+  }
+
   private markExited(code: number | null, signal: NodeJS.Signals | null, cause?: Error): void {
+    this.clearExitGraceTimer();
     this.exited = true;
     this.inFlight = false;
     if (!this.closed) {
@@ -420,6 +441,7 @@ export class AcpClient {
   async close(): Promise<void> {
     if (!this.proc) return;
     if (this.closed) {
+      this.clearExitGraceTimer();
       await this.closePromise;
       return;
     }
@@ -449,6 +471,7 @@ export class AcpClient {
       await this.closePromise;
     } finally {
       clearTimeout(timer);
+      this.clearExitGraceTimer();
     }
   }
 }

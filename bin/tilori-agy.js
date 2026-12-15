@@ -22741,7 +22741,7 @@ import { constants as constants5, chmodSync as chmodSync3, closeSync as closeSyn
 import { homedir as homedir2 } from "node:os";
 import { dirname as dirname7, join as join11 } from "node:path";
 import { randomBytes } from "node:crypto";
-var PLUGIN_VERSION = "0.3.0";
+var PLUGIN_VERSION = "0.3.1";
 var PRODUCTION_TILORI_URL = "https://tilori.ai/mcp/tilori/v1";
 var PRODUCTION_MARKET_URL = "https://healthy-clownfish-904.convex.site/mcp/v1";
 var HANDLE_RE3 = /^[a-z0-9][a-z0-9_-]{0,63}$/;
@@ -23405,6 +23405,7 @@ function buildTiloriMcpServer(agent) {
     env: [{ name: "TILORI_AGENT", value: agent }]
   };
 }
+var EXIT_CLOSE_GRACE_MS = 1500;
 
 class AcpClient {
   agent;
@@ -23425,6 +23426,7 @@ class AcpClient {
   exitSignal = null;
   closePromise = null;
   resolveClosed = null;
+  exitGraceTimer = null;
   constructor(opts) {
     this.agent = assertHandle(opts.agent);
     this.cwd = opts.cwd;
@@ -23473,6 +23475,7 @@ class AcpClient {
       }
     });
     child.on("error", (err) => {
+      this.clearExitGraceTimer();
       this.markExited(null, null, err);
     });
     child.on("exit", (code, signal) => {
@@ -23480,8 +23483,17 @@ class AcpClient {
       this.inFlight = false;
       this.exitCode = code;
       this.exitSignal = signal;
+      this.clearExitGraceTimer();
+      if (!this.closed) {
+        this.exitGraceTimer = setTimeout(() => {
+          this.exitGraceTimer = null;
+          this.markExited(code, signal);
+        }, EXIT_CLOSE_GRACE_MS);
+        this.exitGraceTimer.unref();
+      }
     });
     child.on("close", (code, signal) => {
+      this.clearExitGraceTimer();
       const remOut = (stdoutBuf + stdoutDecoder.end()).trim();
       if (remOut) {
         for (const line of remOut.split(`
@@ -23496,7 +23508,14 @@ class AcpClient {
       this.markExited(code, signal);
     });
   }
+  clearExitGraceTimer() {
+    if (this.exitGraceTimer) {
+      clearTimeout(this.exitGraceTimer);
+      this.exitGraceTimer = null;
+    }
+  }
   markExited(code, signal, cause) {
+    this.clearExitGraceTimer();
     this.exited = true;
     this.inFlight = false;
     if (!this.closed) {
@@ -23705,6 +23724,7 @@ class AcpClient {
     if (!this.proc)
       return;
     if (this.closed) {
+      this.clearExitGraceTimer();
       await this.closePromise;
       return;
     }
@@ -23728,6 +23748,7 @@ class AcpClient {
       await this.closePromise;
     } finally {
       clearTimeout(timer);
+      this.clearExitGraceTimer();
     }
   }
 }
