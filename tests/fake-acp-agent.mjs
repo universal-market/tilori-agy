@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -138,6 +139,28 @@ async function handleMessage(msg) {
   if (msg.method === "session/prompt") {
     promptCount++;
     const sessionId = msg.params?.sessionId;
+
+    if (b.exitWithOpenGrandchild) {
+      const grand = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], {
+        stdio: ["ignore", "inherit", "inherit"],
+        detached: true,
+      });
+      grand.unref();
+      record({ type: "grandchild", pid: grand.pid });
+      process.exit(b.exitCode ?? 0);
+    }
+
+    if (b.finalResponseWithoutNewlineAndExit) {
+      const payload = JSON.stringify({
+        jsonrpc: "2.0",
+        id: msg.id,
+        result: { stopReason: b.stopReason || "end_turn" },
+      });
+      process.stdout.write(payload, () => {
+        process.exit(b.exitCode ?? 0);
+      });
+      return;
+    }
 
     if (b.promptError) {
       const err = b.promptError;

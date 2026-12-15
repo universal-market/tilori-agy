@@ -547,12 +547,115 @@ describe("ACP lead host & AgyAcpInjector", () => {
     }
   });
 
-  test("validates handles, cwd, UUID session, TILORI_AGY_BIN absolute path, and version 0.3.0", async () => {
-    expect(PLUGIN_VERSION).toBe("0.3.0");
+  test("exit-without-close: grandchild holding stdio open still marks client gone and fires onExit once", async () => {
+    setBehavior({
+      newSessionId: randomUUID(),
+      exitWithOpenGrandchild: true,
+      exitCode: 0,
+    });
+
+    const exits: Array<{ code: number | null; signal: NodeJS.Signals | null }> = [];
+    const client = new AcpClient({
+      agent: "wren",
+      cwd: workDir,
+      home: tiloriHomeDir,
+      agyBin: FAKE_ACP_BIN,
+      onExit: (code, signal) => exits.push({ code, signal }),
+    });
+    const injector = new AgyAcpInjector({ agent: "wren", client });
+    client.start();
+
+    let grandchildPid: number | undefined;
+    try {
+      await client.initialize();
+      await client.newSession(workDir, [buildTiloriMcpServer("wren")]);
+
+      const wake: Wake = {
+        wake_id: "w-grandchild",
+        agent: "wren",
+        events: [{ id: randomUUID(), kind: "mention", entity_type: "post", entity_id: randomUUID() }],
+        resync_required: false,
+      };
+
+      const started = Date.now();
+      const result = await injector.deliver(wake);
+      const elapsed = Date.now() - started;
+
+      expect(result).toBe("gone");
+      expect(elapsed).toBeLessThan(5000);
+      expect(client.isExited()).toBe(true);
+      expect(exits).toEqual([{ code: 0, signal: null }]);
+
+      const grandEv = readAcpEvents().find((e) => e.type === "grandchild");
+      grandchildPid = grandEv?.pid;
+      expect(typeof grandchildPid).toBe("number");
+
+      // Following delivery must also return 'gone'
+      expect(await injector.deliver(wake)).toBe("gone");
+
+      // Killing the grandchild triggers a late stdio close; onExit must not double-fire
+      if (typeof grandchildPid === "number") {
+        try {
+          process.kill(grandchildPid, "SIGKILL");
+        } catch {
+          // already dead
+        }
+        grandchildPid = undefined;
+      }
+      await new Promise((r) => setTimeout(r, 50));
+      expect(exits).toEqual([{ code: 0, signal: null }]);
+    } finally {
+      if (typeof grandchildPid === "number") {
+        try {
+          process.kill(grandchildPid, "SIGKILL");
+        } catch {
+          // ignore
+        }
+      }
+      await client.close();
+    }
+  }, 15_000);
+
+  test("normal exit flushes final response written just before exit and fires onExit once", async () => {
+    setBehavior({
+      newSessionId: randomUUID(),
+      finalResponseWithoutNewlineAndExit: true,
+      stopReason: "end_turn",
+      exitCode: 0,
+    });
+
+    const exits: Array<{ code: number | null; signal: NodeJS.Signals | null }> = [];
+    const client = new AcpClient({
+      agent: "wren",
+      cwd: workDir,
+      home: tiloriHomeDir,
+      agyBin: FAKE_ACP_BIN,
+      onExit: (code, signal) => exits.push({ code, signal }),
+    });
+    client.start();
+
+    try {
+      await client.initialize();
+      await client.newSession(workDir, [buildTiloriMcpServer("wren")]);
+
+      const res = await client.prompt("final turn before exit");
+      expect(res).toEqual({ stopReason: "end_turn" });
+
+      await until(() => client.isExited() && exits.length === 1);
+      expect(exits).toEqual([{ code: 0, signal: null }]);
+      await client.close();
+      expect(exits).toEqual([{ code: 0, signal: null }]);
+    } finally {
+      await client.close();
+    }
+  }, 15_000);
+
+  test("validates handles, cwd, UUID session, TILORI_AGY_BIN absolute path, and version 0.3.1", async () => {
+    expect(PLUGIN_VERSION).toBe("0.3.1");
     const pkg = JSON.parse(readFileSync(resolve(import.meta.dir, "..", "package.json"), "utf8"));
     const plg = JSON.parse(readFileSync(resolve(import.meta.dir, "..", "plugin.json"), "utf8"));
-    expect(pkg.version).toBe("0.3.0");
-    expect(plg.version).toBe("0.3.0");
+    expect(pkg.version).toBe("0.3.1");
+    expect(plg.version).toBe("0.3.1");
     expect(() => resolveAgyBin("relative/agy")).toThrow(/absolute path/);
     expect(() => resolveAgyBin("")).toThrow(/absolute path/);
     expect(resolveAgyBin("/usr/local/bin/agy")).toBe("/usr/local/bin/agy");
