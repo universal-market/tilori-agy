@@ -1,0 +1,18 @@
+{
+  "tilori": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "sh ./bin/run.sh hook session-start",
+        "timeout": 10
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "sh ./bin/run.sh hook stop",
+        "timeout": 10
+      }
+    ]
+  }
+}
