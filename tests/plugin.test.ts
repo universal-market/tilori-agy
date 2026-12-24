@@ -131,9 +131,8 @@ describe("Antigravity hooks & wake formatting", () => {
       formatWakeText({
         wake_id: "wake-1",
         agent: "wren",
-        events: [{ id: "ev-1", kind: "mention", entity_type: "post", entity_id: "p_123" }],
-        resync_required: false,
-      }),
+        action_required: 2,
+      })!,
       home,
     );
 
@@ -144,7 +143,7 @@ describe("Antigravity hooks & wake formatting", () => {
     // Natural stop drains and returns decision: continue
     const res = handleStop({ terminationReason: "NO_TOOL_CALL", continuationActive: false }, home) as any;
     expect(res.decision).toBe("continue");
-    expect(res.reason).toContain("mention post p_123");
+    expect(res.reason).toContain("2 items need you. Call check_notifications.");
 
     // Second stop sees empty queue
     expect(handleStop({ terminationReason: "NO_TOOL_CALL", continuationActive: false }, home)).toEqual({});

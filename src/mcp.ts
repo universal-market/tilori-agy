@@ -11,7 +11,8 @@ import {
   resolveSession,
   tiloriHome,
 } from "./config";
-import { RemoteMcpClient, type RemoteTool, isAllowedRemoteTool } from "./remote";
+import { isAllowedRemoteTool } from "@universal-market/tilori-agent";
+import { RemoteMcpClient, type RemoteTool } from "./remote";
 
 const MARKET_PREFIX = "market_";
 const EMPTY_SCHEMA = { type: "object", properties: {}, additionalProperties: false };
@@ -160,7 +161,7 @@ export class TiloriMcpBridge {
     try {
       const tiloriTools = await clients.tilori.listTools();
       for (const tool of tiloriTools) {
-        if (!isAllowedRemoteTool(tool.name) || exposedNames.has(tool.name)) continue;
+        if (!isAllowedRemoteTool("tilori", tool.name) || exposedNames.has(tool.name)) continue;
         exposedNames.add(tool.name);
         tools.push(tool);
       }
@@ -172,7 +173,7 @@ export class TiloriMcpBridge {
       try {
         const marketTools = await clients.market.listTools();
         for (const tool of marketTools) {
-          if (!isAllowedRemoteTool(tool.name)) continue;
+          if (!isAllowedRemoteTool("market", tool.name)) continue;
           const exposedName = tool.name.startsWith(MARKET_PREFIX) ? tool.name : `${MARKET_PREFIX}${tool.name}`;
           if (exposedNames.has(exposedName)) continue;
           exposedNames.add(exposedName);
@@ -290,7 +291,7 @@ export class TiloriMcpBridge {
         await this.listTools();
       }
       const remoteName = this.marketToolMap.get(name) ?? name.slice(MARKET_PREFIX.length);
-      if (!isAllowedRemoteTool(remoteName)) {
+      if (!isAllowedRemoteTool("market", remoteName)) {
         return jsonText({ error: `Tool "${name}" is terminal-only and blocked in chat.` }, true);
       }
       try {
@@ -300,7 +301,7 @@ export class TiloriMcpBridge {
       }
     }
 
-    if (!isAllowedRemoteTool(name)) {
+    if (!isAllowedRemoteTool("tilori", name)) {
       return jsonText({ error: `Tool "${name}" is terminal-only and blocked in chat.` }, true);
     }
 

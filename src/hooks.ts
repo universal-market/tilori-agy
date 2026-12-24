@@ -94,7 +94,7 @@ export function handleStop(input: HookInput, home = tiloriHome()): Record<string
       if (wakes.length > 0) {
         let combined = wakes.join("\n");
         if (combined.length > MAX_WAKE_REASON_CHARS) {
-          combined = `${combined.slice(0, MAX_WAKE_REASON_CHARS - 24)}\n... (more events; call whats_new)`;
+          combined = `${combined.slice(0, MAX_WAKE_REASON_CHARS - 24)}\n... (more events; call check_notifications)`;
         }
         return {
           decision: "continue",

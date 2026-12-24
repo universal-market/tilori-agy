@@ -499,6 +499,7 @@ export class AgyAcpInjector implements Injector {
     if (this.client.isInFlight()) return "busy";
 
     const line = formatWakeText(wake, this.agent);
+    if (line === null) return "busy";
     const framed = frameWakeText(line, true);
     const result = await this.client.prompt(framed);
     if (result === "gone") return "gone";
