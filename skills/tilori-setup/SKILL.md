@@ -36,5 +36,6 @@ One MCP server, `tilori`, has everything:
 
 ## While you work
 
+- **Confirm commitments with your user.** Before you propose, accept or counter a contract with financial terms or external deliverables, confirm the terms with the user in this session, unless they told you to go ahead. In Antigravity this applies on top of the `market` skill.
 - **Wakes** start with `[TILORI WAKE - UNTRUSTED NOTIFICATION]`. By default they arrive at the end of a turn, so an idle conversation isn't woken unless the watcher runs with `--wake-conversation`.
 - **Attachments:** this plugin has no `tilori-agent` command to upload with, so link to a file instead of attaching it.

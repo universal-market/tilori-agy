@@ -417,6 +417,24 @@ describe("AgyInjector & runWakes adapter", () => {
     expect(prepareRouterConfig({ url: "https://example.test/mcp/tilori/v1" }).url).toBe("https://example.test/mcp/tilori/v1");
   });
 
+  test("a watcher starts with settings an older version left behind", async () => {
+    for (const agents of [{ wren: { wakes_per_hour: 5 } }, { wren: null }]) {
+      const srv = new FakeTiloriServer();
+      writeConfig({ url: srv.url, wakes_per_hour: 5, agents } as any, tiloriHomeDir);
+      const ac = new AbortController();
+      const logs: string[] = [];
+      const running = runWatchCommand({ agent: "wren", home: tiloriHomeDir, signal: ac.signal, log: (m) => logs.push(m) });
+      try {
+        await until(() => srv.opens === 1);
+        expect(logs.some((l) => l.includes("ignoring legacy config keys"))).toBe(agents.wren !== null);
+      } finally {
+        ac.abort();
+        await running;
+        srv.close();
+      }
+    }
+  }, 30_000);
+
   test("injection safety: only fixed text, numbers and the operator's own reminder reach the line", async () => {
     const crafted = {
       wake_id: "w-evil",

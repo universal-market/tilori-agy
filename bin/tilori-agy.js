@@ -19662,8 +19662,8 @@ var SERVER_MANAGED = [
 ];
 var SERVER_MANAGED_KEYS = new Set(SERVER_MANAGED.map((x) => x.key));
 var LEGACY_IGNORED_KEYS = [...SERVER_MANAGED_KEYS, "wake_filter"];
-function ignoredAgentKeys(s = {}) {
-  const r = s;
+function ignoredAgentKeys(s) {
+  const r = s ?? {};
   return LEGACY_IGNORED_KEYS.filter((k) => r[k] !== undefined);
 }
 function logIgnoredKeys(config, handles, log) {
