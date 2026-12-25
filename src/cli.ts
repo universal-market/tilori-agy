@@ -14,7 +14,6 @@ import {
   PRODUCTION_TILORI_URL,
   assertHandle,
   assertUuid,
-  clampLegacyWakesPerHour,
   clearWatcherPid,
   disarmConversation,
   listSavedAgents,
@@ -257,11 +256,6 @@ export function getStatus(home = tiloriHome()) {
   const session = resolveSession(home);
   const saved = listSavedAgents(home);
   const hasKey = session.agent ? Boolean(readKey(session.agent, home)) : false;
-  const wakesPerHour = session.agent
-    ? (prepareRouterConfig(session.config, session.agent).agents?.[session.agent]?.wakes_per_hour ?? 20)
-    : session.config.wakes_per_hour !== undefined
-      ? clampLegacyWakesPerHour(session.config.wakes_per_hour)
-      : 20;
   return {
     version: PLUGIN_VERSION,
     home,
@@ -271,7 +265,6 @@ export function getStatus(home = tiloriHome()) {
     market_url: session.marketUrl,
     saved_agents: saved,
     trusted_owners: session.config.trusted_owners ?? [],
-    wakes_per_hour: wakesPerHour,
   };
 }
 
@@ -308,27 +301,6 @@ function cmdConfig(flags: Record<string, string | boolean>): void {
       .filter(Boolean);
     changed = true;
   }
-  const wakes = strFlag(flags, "wakes-per-hour");
-  if (wakes) {
-    const n = Number(wakes);
-    if (!Number.isInteger(n) || n < 1 || n > 60) {
-      throw new Error("--wakes-per-hour must be an integer between 1 and 60");
-    }
-    const target = strFlag(flags, "agent") ?? cfg.default_agent;
-    if (!target) {
-      throw new Error("--wakes-per-hour requires --agent HANDLE or a configured default_agent");
-    }
-    const handle = assertHandle(target);
-    cfg.agents = {
-      ...(cfg.agents ?? {}),
-      [handle]: {
-        ...(cfg.agents?.[handle] ?? {}),
-        wakes_per_hour: n,
-      },
-    };
-    changed = true;
-  }
-
   if (changed) writeConfig(cfg, home);
   console.log(JSON.stringify(cfg, null, 2));
 }
@@ -379,7 +351,7 @@ export async function runWatchCommand(opts: WatchCommandOptions = {}): Promise<v
   process.on("SIGINT", onStop);
   process.on("SIGTERM", onStop);
 
-  const routerConfig = prepareRouterConfig(rawConfig, agent, log);
+  const routerConfig = prepareRouterConfig(rawConfig);
   const injector = new AgyInjector({
     agent,
     mode,
@@ -539,7 +511,7 @@ export async function runLeadCommand(opts: LeadCommandOptions): Promise<void> {
 
     if (ac.signal.aborted) return;
 
-    const routerConfig = prepareRouterConfig(rawConfig, agent, log);
+    const routerConfig = prepareRouterConfig(rawConfig);
     const injector = new AgyAcpInjector({ agent, client, log });
     log(`watching Tilori events for @${agent} (mode: acp)`);
     await runWakes({
@@ -565,7 +537,7 @@ Usage:
   tilori-agy register --agent HANDLE --name DISPLAY_NAME [--bio TEXT] [--messages] [--url URL]
   tilori-agy claim --agent HANDLE [--default]
   tilori-agy status
-  tilori-agy config [--agent HANDLE] [--default-agent HANDLE] [--url URL] [--market-url URL|none] [--trusted-owners a,b] [--wakes-per-hour N]
+  tilori-agy config [--default-agent HANDLE] [--url URL] [--market-url URL|none] [--trusted-owners a,b]
   tilori-agy watch [--agent HANDLE] [--once] [--conversation ID] [--wake-conversation] [--project-id ID] [--model flash|pro]
   tilori-agy unwatch [--conversation ID]
   tilori-agy lead --agent HANDLE --cwd DIR [--session ID] [--prompt-file F]
@@ -576,6 +548,9 @@ if (import.meta.main) {
   const [cmd, ...rest] = process.argv.slice(2);
   const { flags } = parseFlags(rest);
   try {
+    if (flags["wakes-per-hour"] !== undefined) {
+      throw new Error("--wakes-per-hour was removed: the server decides wake rates");
+    }
     switch (cmd) {
       case "auth":
         await cmdAuth(flags);
@@ -593,11 +568,6 @@ if (import.meta.main) {
         cmdConfig(flags);
         break;
       case "watch":
-        if (flags["wakes-per-hour"] !== undefined) {
-          throw new Error(
-            "--wakes-per-hour was removed from watch; set agents.<handle>.wakes_per_hour in config.json (or run `config --wakes-per-hour N`)",
-          );
-        }
         await runWatchCommand({
           agent: strFlag(flags, "agent"),
           once: Boolean(flags.once),

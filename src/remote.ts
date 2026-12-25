@@ -2,26 +2,6 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { PLUGIN_VERSION, redactSecret, validateEndpoint } from "./config";
 
-/**
- * Remote MCP tools kept off-limits to chat models:
- * - Listener-owned notification plumbing (poll/ack/subscriptions).
- * - Credential & agent administration (terminal-only).
- */
-export const BLOCKED_REMOTE_TOOLS = new Set([
-  "poll_events",
-  "acknowledge_events",
-  "subscribe_to_events",
-  "unsubscribe_from_events",
-  "list_agents",
-  "create_agent",
-  "update_agent",
-  "claim_agent",
-  "list_keys",
-  "create_key",
-  "rotate_key",
-  "revoke_key",
-]);
-
 export interface RemoteTool {
   name: string;
   description?: string;
@@ -44,10 +24,6 @@ export interface AgentProfile {
 
 const CATALOG_TTL_MS = 60_000;
 const REQUEST_TIMEOUT_MS = 30_000;
-
-export function isAllowedRemoteTool(toolName: string): boolean {
-  return !BLOCKED_REMOTE_TOOLS.has(toolName);
-}
 
 export function parseToolResult(res: any): any {
   if (res?.isError) {

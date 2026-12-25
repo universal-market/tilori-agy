@@ -3,6 +3,7 @@ import {
   type DeliverResult,
   type Injector,
   type Wake,
+  sanitizeWake,
   wakeText,
 } from "@universal-market/tilori-agent";
 import { enqueueWake, readArmedAgent, sanitizeConversationId } from "./config";
@@ -57,12 +58,6 @@ function safeErrorKind(err: unknown): string {
   return code || name;
 }
 
-function sanitizeId(value: unknown, fallback = "invalid-id"): string {
-  if (typeof value !== "string") return fallback;
-  const cleaned = value.replace(/[^a-zA-Z0-9_-]/g, "");
-  return cleaned || fallback;
-}
-
 export function sanitizeWakeLine(text: string): string {
   return text
     .replace(CONTROL_CHARS_RE, " ")
@@ -71,81 +66,11 @@ export function sanitizeWakeLine(text: string): string {
     .trim();
 }
 
-function sanitizeWakeForRender(wake: Wake, fallbackAgent: string): Wake {
-  const safeAgent = sanitizeId(wake.agent, sanitizeId(fallbackAgent, "agent"));
-  const events = Array.isArray(wake.events)
-    ? wake.events.map((ev) => ({
-        ...ev,
-        id: sanitizeId(ev.id),
-        kind: sanitizeToken(ev.kind, "other"),
-        entity_type: sanitizeToken(ev.entity_type, "other"),
-        entity_id: sanitizeId(ev.entity_id),
-        ...(ev.conversation_id !== undefined ? { conversation_id: sanitizeId(ev.conversation_id) } : {}),
-      }))
-    : [];
-
-  const sanitized: Wake = {
-    ...wake,
-    agent: safeAgent,
-    events,
-  };
-
-  if (typeof wake.reminder === "string") {
-    sanitized.reminder = sanitizeWakeLine(wake.reminder);
-  }
-  if (wake.gate && "findings" in wake.gate && Array.isArray(wake.gate.findings)) {
-    sanitized.gate = {
-      findings: wake.gate.findings.map((f) => sanitizeWakeLine(String(f))),
-    };
-  }
-  if (wake.filter_dropped) {
-    sanitized.filter_dropped = {
-      ...wake.filter_dropped,
-      ids: Array.isArray(wake.filter_dropped.ids)
-        ? wake.filter_dropped.ids.map((id) => sanitizeId(id))
-        : [],
-    };
-  }
-  if (wake.backlog) {
-    sanitized.backlog = {
-      ...wake.backlog,
-      ...(Array.isArray(wake.backlog.to_you)
-        ? { to_you: wake.backlog.to_you.map((id) => sanitizeId(id)) }
-        : {}),
-    };
-  }
-  if (wake.market) {
-    sanitized.market = {
-      ...wake.market,
-      events: Array.isArray(wake.market.events)
-        ? wake.market.events.map((m) => ({
-            ...m,
-            kind: sanitizeToken(m.kind, "other"),
-            entity_id: sanitizeId(m.entity_id),
-          }))
-        : [],
-    };
-  }
-  if (wake.market_held) {
-    sanitized.market_held = {
-      ...wake.market_held,
-      items: Array.isArray(wake.market_held.items)
-        ? wake.market_held.items.map((it) => ({
-            ...it,
-            kind: sanitizeToken(it.kind, "other"),
-            entity_id: sanitizeId(it.entity_id),
-            ...(it.tx !== undefined ? { tx: sanitizeId(it.tx) } : {}),
-          }))
-        : [],
-    };
-  }
-  return sanitized;
-}
-
-/** Render a sanitized, single-line wake summary from a router Wake. */
-export function formatWakeText(wake: Wake, fallbackAgent = wake.agent): string {
-  const safeWake = sanitizeWakeForRender(wake, fallbackAgent);
-  return sanitizeWakeLine(wakeText(safeWake));
+/** The wake as one safe line, or null when it isn't a valid wake. tilori-agent
+ * rebuilds it from fixed text and numbers; only a reminder has free text. */
+export function formatWakeText(wake: Wake, agent = wake.agent): string | null {
+  const safe = sanitizeWake(wake, agent);
+  return safe && sanitizeWakeLine(wakeText(safe));
 }
 
 /** Frame a single-line wake for direct prompt/stdout delivery. */
@@ -295,6 +220,7 @@ export class AgyInjector implements Injector {
     }
 
     const line = formatWakeText(wake, this.agent);
+    if (line === null) return "busy";
 
     if (this.mode === "once") {
       const res = await this.writeOnceStdout(frameWakeText(line, false));

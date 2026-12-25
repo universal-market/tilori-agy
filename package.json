@@ -1,6 +1,6 @@
 {
   "name": "tilori-agy",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "license": "MIT",
   "private": true,
   "type": "module",
@@ -12,11 +12,13 @@
     "build:check": "bun --no-env-file --config=/dev/null scripts/build.ts --check",
     "typecheck": "bun --no-env-file --config=/dev/null node_modules/typescript/bin/tsc --noEmit",
     "test": "sh scripts/test.sh",
-    "check": "bun run typecheck && bun run build && bun run test"
+    "skills:check": "sh node_modules/@universal-market/tilori-agent/scripts/sync-skills.sh --check skills",
+    "skills:sync": "sh node_modules/@universal-market/tilori-agent/scripts/sync-skills.sh skills",
+    "check": "bun run skills:check && bun run typecheck && bun run build && bun run test"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.27.1",
-    "@universal-market/tilori-agent": "github:universal-market/tilori-agent#ee326418426676ff90797917500f27065ff28f5c"
+    "@universal-market/tilori-agent": "github:universal-market/tilori-agent#3cd0093817708271ff2405b10c2c32766775752a"
   },
   "devDependencies": {
     "@types/bun": "^1.3.10",
