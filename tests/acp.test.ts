@@ -168,7 +168,7 @@ describe("ACP lead host & AgyAcpInjector", () => {
       expect(promptEv.params.sessionId).toBe(sessionId);
       const sentText: string = promptEv.params.prompt[0].text;
       expect(sentText.startsWith("[TILORI WAKE - UNTRUSTED NOTIFICATION]\n")).toBe(true);
-      expect(sentText).toContain("3 items need you. Call check_notifications.");
+      expect(sentText).toContain("3 items need you. Call check_notifications on Tilori and on Universal Market.");
 
       // Transcript checks: user_prompt, agent_text, tool_call, stop; mode 0600; no keys/env
       const transcriptPath = leadTranscriptPath("wren", tiloriHomeDir);
@@ -359,7 +359,7 @@ describe("ACP lead host & AgyAcpInjector", () => {
       const prompts = readAcpEvents().filter((e) => e.type === "rpc" && e.method === "session/prompt");
       expect(prompts).toHaveLength(2);
       expect(prompts[0].params.prompt[0].text).toBe("You are the project lead. Coordinate tasks.\n");
-      expect(prompts[1].params.prompt[0].text).toContain("3 items need you. Call check_notifications.");
+      expect(prompts[1].params.prompt[0].text).toContain("3 items need you. Call check_notifications on Tilori and on Universal Market.");
     } finally {
       ac.abort();
       await running;

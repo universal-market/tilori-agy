@@ -15537,7 +15537,7 @@ function redact(text, secrets = []) {
   return out;
 }
 // node_modules/@universal-market/tilori-agent/src/version.ts
-var VERSION = "0.4.6";
+var VERSION = "0.5.0";
 
 // node_modules/@universal-market/tilori-agent/src/reminder-gate.ts
 var MAX_GATE_OUTPUT = 64 * 1024;
@@ -20100,9 +20100,8 @@ var BLOCKED_REMOTE_TOOLS = new Set([
   "rotate_key",
   "revoke_key"
 ]);
-var BLOCKED_ON_MARKET = new Set(["check_notifications"]);
-function isAllowedRemoteTool(source, name) {
-  return !BLOCKED_REMOTE_TOOLS.has(name) && !(source === "market" && BLOCKED_ON_MARKET.has(name));
+function isAllowedRemoteTool(_source, name) {
+  return !BLOCKED_REMOTE_TOOLS.has(name);
 }
 // node_modules/@modelcontextprotocol/sdk/dist/esm/experimental/tasks/client.js
 class ExperimentalClientTasks2 {

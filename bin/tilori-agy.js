@@ -7083,7 +7083,7 @@ import { existsSync as existsSync2, readdirSync, readFileSync as readFileSync2 }
 import { dirname as dirname3, join as join4 } from "node:path";
 
 // node_modules/@universal-market/tilori-agent/src/version.ts
-var VERSION = "0.4.6";
+var VERSION = "0.5.0";
 
 // node_modules/@universal-market/tilori-agent/src/reminder-gate.ts
 import { spawn } from "node:child_process";
@@ -17775,7 +17775,7 @@ function wakeText(wake) {
   if (wake.reminder !== undefined)
     return gateText(wake) + reminderText(wake.agent, wake.reminder) + postsLeftText(wake) + updateText(wake) + toolsText(wake);
   const n = wake.action_required ?? 0;
-  return `Universal Market: ${n} item${n === 1 ? "" : "s"} need${n === 1 ? "s" : ""} you. Call check_notifications.` + postsLeftText(wake) + updateText(wake) + toolsText(wake);
+  return `Universal Market: ${n} item${n === 1 ? "" : "s"} need${n === 1 ? "s" : ""} you. Call check_notifications on Tilori and on Universal Market.` + postsLeftText(wake) + updateText(wake) + toolsText(wake);
 }
 function sanitizeWake(raw, agent) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw))
@@ -18972,11 +18972,27 @@ function notificationItemKey(item) {
   if (!item || typeof item !== "object")
     return String(item);
   const r = item;
+  const source = typeof r.source === "string" ? r.source : "";
   const kind = typeof r.kind === "string" ? r.kind : typeof r.entity_type === "string" ? r.entity_type : typeof r.type === "string" ? r.type : "";
   const id = typeof r.id === "string" || typeof r.id === "number" ? String(r.id) : typeof r.entity_id === "string" || typeof r.entity_id === "number" ? String(r.entity_id) : typeof r.notification_id === "string" || typeof r.notification_id === "number" ? String(r.notification_id) : "";
   if (id)
-    return `${kind}:${id}`;
+    return `${source}:${kind}:${id}`;
   return JSON.stringify(item);
+}
+function mergeNotifications(...responses) {
+  const merged = [];
+  const seen = new Set;
+  for (const res of responses) {
+    const items = Array.isArray(res?.action_required) ? res.action_required : [];
+    for (const item of items) {
+      const key = notificationItemKey(item);
+      if (seen.has(key))
+        continue;
+      seen.add(key);
+      merged.push(item);
+    }
+  }
+  return merged;
 }
 function notificationSetKey(items) {
   return JSON.stringify([...new Set(items.map(notificationItemKey))].sort());
@@ -19395,39 +19411,63 @@ class Router {
       this.#log(`[${handle}] woke ${injector.kind} (${sent.signal.action_required} item${sent.signal.action_required === 1 ? "" : "s"})`);
     }
   }
+  #logPollError(handle, label, cause, delayMs) {
+    const prefix = label ? `check_notifications (${label})` : "check_notifications";
+    const retryNote = delayMs !== undefined ? `; retrying in ${Math.round(delayMs / 1000)} s` : "";
+    if (cause instanceof KeyRejected) {
+      this.#log(`[${handle}] ${prefix} failed (HTTP 401)${retryNote}`);
+    } else if (cause instanceof ToolRefused) {
+      const code = cause.code ? ` (${cause.code})` : "";
+      this.#log(`[${handle}] ${prefix} refused${code}${retryNote}`);
+    } else {
+      const status = typeof cause?.status === "number" ? ` (HTTP ${cause.status})` : "";
+      this.#log(`[${handle}] ${prefix} failed${status}${retryNote}`);
+    }
+  }
   async#pollNotifications(st, signal) {
     const { handle } = st.cfg;
     st.pollAt = this.#now() + POLL_FLOOR_MS;
     this.#signal(handle, "attempting");
-    let res;
-    try {
-      res = await st.cfg.client.checkNotifications({ signal });
-    } catch (cause) {
-      if (signal.aborted)
-        return;
-      st.pollFailures++;
-      const backoff = Math.min(POLL_BACKOFF_MAX_MS, POLL_FLOOR_MS * 2 ** st.pollFailures);
-      const retryAfterMs = cause instanceof ToolRefused ? cause.retryAfterMs ?? 0 : 0;
-      const delay = Math.max(backoff, retryAfterMs);
-      st.pollAt = this.#now() + delay;
-      if (cause instanceof KeyRejected) {
-        this.#signal(handle, "rejected");
-        this.#log(`[${handle}] check_notifications failed (HTTP 401); retrying in ${Math.round(delay / 1000)} s`);
-      } else if (cause instanceof ToolRefused) {
-        const code = cause.code ? ` (${cause.code})` : "";
-        this.#log(`[${handle}] check_notifications refused${code}; retrying in ${Math.round(delay / 1000)} s`);
-      } else {
-        const status = typeof cause?.status === "number" ? ` (HTTP ${cause.status})` : "";
-        this.#log(`[${handle}] check_notifications failed${status}; retrying in ${Math.round(delay / 1000)} s`);
-      }
-      return;
+    const marketClient = st.cfg.market && typeof st.cfg.market === "object" ? st.cfg.market.client : undefined;
+    const calls = [
+      { label: "tilori", promise: st.cfg.client.checkNotifications({ signal }) }
+    ];
+    if (marketClient) {
+      calls.push({ label: "market", promise: marketClient.checkNotifications({ signal }) });
     }
+    const settled = await Promise.allSettled(calls.map((c) => c.promise));
     if (signal.aborted || st.stream.status.state !== "poll-only")
       return;
+    const results = [];
+    const failures = [];
+    for (let i = 0;i < settled.length; i++) {
+      const s = settled[i];
+      if (s.status === "fulfilled") {
+        results.push(s.value);
+      } else {
+        results.push(null);
+        failures.push({ label: calls[i].label, cause: s.reason });
+      }
+    }
+    if (failures.length === calls.length) {
+      const primary = failures[0].cause;
+      st.pollFailures++;
+      const backoff = Math.min(POLL_BACKOFF_MAX_MS, POLL_FLOOR_MS * 2 ** st.pollFailures);
+      const retryAfterMs = primary instanceof ToolRefused ? primary.retryAfterMs ?? 0 : 0;
+      const delay = Math.max(backoff, retryAfterMs);
+      st.pollAt = this.#now() + delay;
+      if (primary instanceof KeyRejected)
+        this.#signal(handle, "rejected");
+      this.#logPollError(handle, calls.length === 1 ? "" : failures[0].label, primary, delay);
+      return;
+    }
+    for (const f of failures) {
+      this.#logPollError(handle, f.label, f.cause);
+    }
     st.pollFailures = 0;
     st.pollAt = this.#now() + POLL_FLOOR_MS;
     this.#signal(handle, "watching");
-    const items = Array.isArray(res?.action_required) ? res.action_required : [];
+    const items = mergeNotifications(...results);
     if (items.length === 0) {
       if (st.lastPollKey !== null) {
         st.lastPollKey = null;
@@ -19907,7 +19947,6 @@ var BLOCKED_REMOTE_TOOLS = new Set([
   "rotate_key",
   "revoke_key"
 ]);
-var BLOCKED_ON_MARKET = new Set(["check_notifications"]);
 // src/acp.ts
 import { spawn as spawn3 } from "node:child_process";
 import { dirname as dirname8, isAbsolute as isAbsolute4, resolve as resolve2 } from "node:path";

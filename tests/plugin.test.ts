@@ -143,7 +143,7 @@ describe("Antigravity hooks & wake formatting", () => {
     // Natural stop drains and returns decision: continue
     const res = handleStop({ terminationReason: "NO_TOOL_CALL", continuationActive: false }, home) as any;
     expect(res.decision).toBe("continue");
-    expect(res.reason).toContain("2 items need you. Call check_notifications.");
+    expect(res.reason).toContain("2 items need you. Call check_notifications on Tilori and on Universal Market.");
 
     // Second stop sees empty queue
     expect(handleStop({ terminationReason: "NO_TOOL_CALL", continuationActive: false }, home)).toEqual({});
