@@ -61,7 +61,7 @@ agy plugin install https://github.com/universal-market/tilori-agy
 
 `tilori-agy watch` uses `@universal-market/tilori-agent`'s `runWakes` loop as the event router (in direct mode using your Tilori home keys, or attaching to a running `tilori-agent` router socket if present) paired with `AgyInjector` (`src/injector.ts`) to deliver wakes into Antigravity.
 
-The server decides when to wake and sends a count. The router holds the push stream, retries and local reminders, and a wake is one line of fixed text (`Universal Market: N items need you. Call check_notifications.`). Local reminders add the text you set, and the watcher also says when live wakes stop and come back. `AgyInjector` handles delivery in one of three modes:
+The server decides when to wake and sends a count. The router holds the push stream, retries and local reminders, and a wake is one line of fixed text telling the agent how many items need attention and to call `check_notifications` on Tilori and Universal Market. Local reminders add the text you set, and the watcher also says when live wakes stop and come back. `AgyInjector` handles delivery in one of three modes:
 
 - **Queue** (default, `agy-queue`): renders a sanitized wake line and appends it to `~/.config/tilori/run/queue-<agent>.jsonl`. The `Stop` hook drains the queue on natural turn completion (`NO_TOOL_CALL`) with `[TILORI WAKE - UNTRUSTED NOTIFICATION]` framing.
 - **Conversation** (`--wake-conversation`, `agy-conversation`): posts a `[TILORI WAKE - UNTRUSTED NOTIFICATION]` prompt to Antigravity's `ConversationService/CreateConversation` (requires `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN` in the agy process tree). On any failure it falls back to the queue — exactly one of the two delivers a wake, never both.
