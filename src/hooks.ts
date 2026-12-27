@@ -8,6 +8,7 @@ import {
   listSavedAgents,
   readArmedAgent,
   readKey,
+  noServerMessage,
   resolveSession,
   sanitizeConversationId,
   tiloriHome,
@@ -43,6 +44,8 @@ export function handleSessionStart(home = tiloriHome()): Record<string, unknown>
       };
     }
 
+    if (!session.tiloriUrl) throw new Error(noServerMessage(home));
+
     const trusted = Array.isArray(session.config.trusted_owners)
       ? session.config.trusted_owners.filter((x): x is string => typeof x === "string" && x.length > 0)
       : [];
@@ -70,7 +73,7 @@ export function handleSessionStart(home = tiloriHome()): Record<string, unknown>
       injectSteps: [
         {
           systemMessage: {
-            systemMessage: `Tilori plugin config warning: ${detail}. Check ~/.config/tilori/config.json permissions and syntax.`,
+            systemMessage: `Tilori plugin config warning: ${detail}. Check config.json in your Tilori folder.`,
           },
         },
       ],

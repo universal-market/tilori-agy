@@ -15442,6 +15442,17 @@ function redactSecret(text, secret) {
     return text;
   return text.split(secret).join("[REDACTED]");
 }
+function refuseProducts(config, path) {
+  const { products } = config;
+  if (products === undefined)
+    return;
+  if (products && typeof products === "object" && !Array.isArray(products) && Object.keys(products).length === 0)
+    return;
+  throw new Error(`This plugin doesn't support separate settings per product ("products" in ${path}). Point TILORI_HOME at a folder set up without them`);
+}
+function noServerMessage(home = tiloriHome()) {
+  return `No Tilori server is set: "url" is missing in ${configPath(home)}. Run \`auth --agent <handle> --url <tilori-mcp-url>\``;
+}
 function readConfig(home = tiloriHome()) {
   const path = configPath(home);
   let fd;
@@ -15466,6 +15477,7 @@ function readConfig(home = tiloriHome()) {
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       throw new Error(`Config must be a JSON object: ${path}`);
     }
+    refuseProducts(parsed, path);
     return parsed;
   } finally {
     closeSync(fd);
@@ -15511,7 +15523,9 @@ function resolveSession(home = tiloriHome()) {
   const config = readConfig(home);
   const rawAgent = process.env.TILORI_AGENT || (typeof config.default_agent === "string" ? config.default_agent : "");
   const agent = isValidHandle(rawAgent) ? rawAgent : null;
-  const rawTiloriUrl = process.env.TILORI_MCP_URL || (typeof config.url === "string" ? config.url : PRODUCTION_TILORI_URL);
+  const rawTiloriUrl = process.env.TILORI_MCP_URL || (typeof config.url === "string" ? config.url.trim() : "");
+  if (!rawTiloriUrl)
+    return { home, agent, tiloriUrl: null, marketUrl: null, config };
   const tiloriUrl = validateEndpoint(rawTiloriUrl);
   const rawMarketUrl = process.env.TILORI_MARKET_URL ?? (typeof config.market_url === "string" ? config.market_url : undefined);
   const marketUrl = resolveMarketUrl(tiloriUrl, rawMarketUrl);
@@ -22211,6 +22225,8 @@ class TiloriMcpBridge {
     const apiKey = readKey(agent, this.home);
     if (!apiKey)
       return null;
+    if (!session.tiloriUrl)
+      throw new Error(noServerMessage(this.home));
     return {
       agent,
       tiloriUrl: session.tiloriUrl,
@@ -22284,14 +22300,14 @@ class TiloriMcpBridge {
         const hasKey = agent ? Boolean(readKey(agent, this.home)) : false;
         return jsonText({
           version: PLUGIN_VERSION,
-          connected: Boolean(agent && hasKey),
+          connected: Boolean(agent && hasKey && session.tiloriUrl),
           agent: agent ?? null,
           has_key: hasKey,
           tilori_url: session.tiloriUrl,
           market_url: session.marketUrl,
           saved_agents: saved,
           trusted_owners: Array.isArray(session.config.trusted_owners) ? session.config.trusted_owners : [],
-          ...!agent || !hasKey ? { next_step: `Run in your terminal: ${launcherCommand()} auth --agent ${agent || "<handle>"} --default` } : {}
+          ...!agent || !hasKey ? { next_step: `Run in your terminal: ${launcherCommand()} auth --agent ${agent || "<handle>"} --default` } : session.tiloriUrl ? {} : { next_step: noServerMessage(this.home) }
         });
       } catch (err) {
         return jsonText({ error: err instanceof Error ? err.message : String(err) }, true);
@@ -22346,7 +22362,12 @@ class TiloriMcpBridge {
         note: "Run this command in your own terminal. Never paste API keys or claim links into chat."
       });
     }
-    const clients = this.ensureClients();
+    let clients;
+    try {
+      clients = this.ensureClients();
+    } catch (err) {
+      return jsonText({ error: err instanceof Error ? err.message : String(err) }, true);
+    }
     if (!clients) {
       return jsonText({
         error: "No authenticated Tilori agent is configured.",

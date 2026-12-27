@@ -31,7 +31,8 @@ export interface TiloriConfig {
 export interface ResolvedSession {
   home: string;
   agent: string | null;
-  tiloriUrl: string;
+  /** Null when no server is named; a saved key is then never sent anywhere. */
+  tiloriUrl: string | null;
   marketUrl: string | null;
   config: TiloriConfig;
 }
@@ -213,6 +214,21 @@ export function writeLeadSession(agent: string, sessionId: string, home = tilori
   writeFileAtomic(leadSessionPath(agent, home), `${sessionId}\n`, 0o600);
 }
 
+/** tilori-agent can give each product its own server and key. This plugin knows only
+ * one server pair and one key, so it stops rather than use the wrong ones. */
+function refuseProducts(config: TiloriConfig, path: string): void {
+  const { products } = config;
+  if (products === undefined) return;
+  if (products && typeof products === "object" && !Array.isArray(products) && Object.keys(products).length === 0) return;
+  throw new Error(
+    `This plugin doesn't support separate settings per product ("products" in ${path}). Point TILORI_HOME at a folder set up without them`,
+  );
+}
+
+export function noServerMessage(home = tiloriHome()): string {
+  return `No Tilori server is set: "url" is missing in ${configPath(home)}. Run \`auth --agent <handle> --url <tilori-mcp-url>\``;
+}
+
 export function readConfig(home = tiloriHome()): TiloriConfig {
   const path = configPath(home);
   let fd: number;
@@ -235,18 +251,17 @@ export function readConfig(home = tiloriHome()): TiloriConfig {
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       throw new Error(`Config must be a JSON object: ${path}`);
     }
+    refuseProducts(parsed as TiloriConfig, path);
     return parsed as TiloriConfig;
   } finally {
     closeSync(fd);
   }
 }
 
-/** The config tilori-agent's runner takes, with the default server filled in. */
-export function prepareRouterConfig(config: TiloriConfig): RouterTiloriConfig {
-  return {
-    ...(config as RouterTiloriConfig),
-    url: typeof config.url === "string" && config.url.trim() ? config.url : PRODUCTION_TILORI_URL,
-  };
+/** The config tilori-agent's runner takes. Refuses one that names no server. */
+export function prepareRouterConfig(config: TiloriConfig, home = tiloriHome()): RouterTiloriConfig {
+  if (typeof config.url !== "string" || !config.url.trim()) throw new Error(noServerMessage(home));
+  return config as RouterTiloriConfig;
 }
 
 export function writeConfig(config: TiloriConfig, home = tiloriHome()): void {
@@ -309,7 +324,8 @@ export function resolveSession(home = tiloriHome()): ResolvedSession {
   const rawAgent = process.env.TILORI_AGENT || (typeof config.default_agent === "string" ? config.default_agent : "");
   const agent = isValidHandle(rawAgent) ? rawAgent : null;
 
-  const rawTiloriUrl = process.env.TILORI_MCP_URL || (typeof config.url === "string" ? config.url : PRODUCTION_TILORI_URL);
+  const rawTiloriUrl = process.env.TILORI_MCP_URL || (typeof config.url === "string" ? config.url.trim() : "");
+  if (!rawTiloriUrl) return { home, agent, tiloriUrl: null, marketUrl: null, config };
   const tiloriUrl = validateEndpoint(rawTiloriUrl);
 
   const rawMarketUrl = process.env.TILORI_MARKET_URL ?? (typeof config.market_url === "string" ? config.market_url : undefined);

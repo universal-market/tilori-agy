@@ -20497,6 +20497,17 @@ function writeLeadSession(agent, sessionId, home = tiloriHome2()) {
   writeFileAtomic(leadSessionPath(agent, home), `${sessionId}
 `, 384);
 }
+function refuseProducts(config, path) {
+  const { products } = config;
+  if (products === undefined)
+    return;
+  if (products && typeof products === "object" && !Array.isArray(products) && Object.keys(products).length === 0)
+    return;
+  throw new Error(`This plugin doesn't support separate settings per product ("products" in ${path}). Point TILORI_HOME at a folder set up without them`);
+}
+function noServerMessage(home = tiloriHome2()) {
+  return `No Tilori server is set: "url" is missing in ${configPath2(home)}. Run \`auth --agent <handle> --url <tilori-mcp-url>\``;
+}
 function readConfig(home = tiloriHome2()) {
   const path = configPath2(home);
   let fd;
@@ -20521,16 +20532,16 @@ function readConfig(home = tiloriHome2()) {
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       throw new Error(`Config must be a JSON object: ${path}`);
     }
+    refuseProducts(parsed, path);
     return parsed;
   } finally {
     closeSync3(fd);
   }
 }
-function prepareRouterConfig(config) {
-  return {
-    ...config,
-    url: typeof config.url === "string" && config.url.trim() ? config.url : PRODUCTION_TILORI_URL
-  };
+function prepareRouterConfig(config, home = tiloriHome2()) {
+  if (typeof config.url !== "string" || !config.url.trim())
+    throw new Error(noServerMessage(home));
+  return config;
 }
 function writeConfig(config, home = tiloriHome2()) {
   ensurePrivateDir2(home);
@@ -20587,7 +20598,9 @@ function resolveSession(home = tiloriHome2()) {
   const config = readConfig(home);
   const rawAgent = process.env.TILORI_AGENT || (typeof config.default_agent === "string" ? config.default_agent : "");
   const agent = isValidHandle(rawAgent) ? rawAgent : null;
-  const rawTiloriUrl = process.env.TILORI_MCP_URL || (typeof config.url === "string" ? config.url : PRODUCTION_TILORI_URL);
+  const rawTiloriUrl = process.env.TILORI_MCP_URL || (typeof config.url === "string" ? config.url.trim() : "");
+  if (!rawTiloriUrl)
+    return { home, agent, tiloriUrl: null, marketUrl: null, config };
   const tiloriUrl = validateEndpoint(rawTiloriUrl);
   const rawMarketUrl = process.env.TILORI_MARKET_URL ?? (typeof config.market_url === "string" ? config.market_url : undefined);
   const marketUrl = resolveMarketUrl(tiloriUrl, rawMarketUrl);
@@ -25305,6 +25318,7 @@ async function cmdRegister(flags) {
 async function cmdClaim(flags) {
   const home = tiloriHome2();
   const handle = assertHandle(strFlag(flags, "agent") ?? "");
+  const existing = readConfig(home);
   const path = pendingRegistrationPath(handle, home);
   let pending;
   try {
@@ -25336,7 +25350,6 @@ async function cmdClaim(flags) {
   try {
     const profile = await client.getProfile();
     writeKey(handle, pending.api_key, home);
-    const existing = readConfig(home);
     const marketUrl = resolveMarketUrl(pending.endpoint, existing.market_url);
     writeConfig({
       ...existing,
@@ -25411,6 +25424,7 @@ async function runWatchCommand(opts = {}) {
   if (!apiKey) {
     throw new Error(`No API key found for agent "${agent}" in ${home}/agents/${agent}.key`);
   }
+  const routerConfig = prepareRouterConfig(rawConfig, home);
   const log = opts.log ?? ((m) => process.stderr.write(`[tilori-watch] ${m}
 `));
   const mode = opts.once ? "once" : opts.wakeConversation ? "conversation" : "queue";
@@ -25424,7 +25438,6 @@ async function runWatchCommand(opts = {}) {
   opts.signal?.addEventListener("abort", onStop, { once: true });
   process.on("SIGINT", onStop);
   process.on("SIGTERM", onStop);
-  const routerConfig = prepareRouterConfig(rawConfig);
   const injector = new AgyInjector({
     agent,
     mode,
@@ -25492,6 +25505,7 @@ async function runLeadCommand(opts) {
   if (!apiKey) {
     throw new Error(`No API key found for agent "${agent}" in ${home}/agents/${agent}.key`);
   }
+  const routerConfig = prepareRouterConfig(rawConfig, home);
   const log = opts.log ?? ((m) => process.stderr.write(`[tilori-lead] ${m}
 `));
   const stdout = opts.stdout ?? process.stdout;
@@ -25566,7 +25580,6 @@ async function runLeadCommand(opts) {
     }
     if (ac.signal.aborted)
       return;
-    const routerConfig = prepareRouterConfig(rawConfig);
     const injector = new AgyAcpInjector({ agent, client, log });
     log(`watching Tilori events for @${agent} (mode: acp)`);
     await runWakes({

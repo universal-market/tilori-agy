@@ -409,12 +409,10 @@ describe("AgyInjector & runWakes adapter", () => {
     }
   }, 30_000);
 
-  test("prepareRouterConfig fills in the default server and keeps the rest", () => {
-    expect(prepareRouterConfig({ agents: { wren: { stall_minutes: 5 } } })).toEqual({
-      url: "https://tilori.ai/mcp/tilori/v1",
-      agents: { wren: { stall_minutes: 5 } },
-    });
-    expect(prepareRouterConfig({ url: "https://example.test/mcp/tilori/v1" }).url).toBe("https://example.test/mcp/tilori/v1");
+  test("prepareRouterConfig needs a server and keeps the rest", () => {
+    expect(() => prepareRouterConfig({ agents: { wren: { stall_minutes: 5 } } })).toThrow(/"url" is missing/);
+    const config = { url: "https://example.test/mcp/tilori/v1", agents: { wren: { stall_minutes: 5 } } };
+    expect(prepareRouterConfig(config)).toEqual(config);
   });
 
   test("a watcher starts with settings an older version left behind", async () => {

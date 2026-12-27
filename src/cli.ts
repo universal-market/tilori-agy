@@ -202,6 +202,7 @@ async function cmdRegister(flags: Record<string, string | boolean>): Promise<voi
 async function cmdClaim(flags: Record<string, string | boolean>): Promise<void> {
   const home = tiloriHome();
   const handle = assertHandle(strFlag(flags, "agent") ?? "");
+  const existing = readConfig(home);
   const path = pendingRegistrationPath(handle, home);
   let pending: PendingRegistration;
   try {
@@ -234,7 +235,6 @@ async function cmdClaim(flags: Record<string, string | boolean>): Promise<void> 
   try {
     const profile = await client.getProfile();
     writeKey(handle, pending.api_key, home);
-    const existing = readConfig(home);
     const marketUrl = resolveMarketUrl(pending.endpoint, existing.market_url);
     writeConfig(
       {
@@ -334,6 +334,7 @@ export async function runWatchCommand(opts: WatchCommandOptions = {}): Promise<v
   if (!apiKey) {
     throw new Error(`No API key found for agent "${agent}" in ${home}/agents/${agent}.key`);
   }
+  const routerConfig = prepareRouterConfig(rawConfig, home);
 
   const log = opts.log ?? ((m: string) => process.stderr.write(`[tilori-watch] ${m}\n`));
   const mode: AgyWakeMode = opts.once ? "once" : opts.wakeConversation ? "conversation" : "queue";
@@ -351,7 +352,6 @@ export async function runWatchCommand(opts: WatchCommandOptions = {}): Promise<v
   process.on("SIGINT", onStop);
   process.on("SIGTERM", onStop);
 
-  const routerConfig = prepareRouterConfig(rawConfig);
   const injector = new AgyInjector({
     agent,
     mode,
@@ -436,6 +436,7 @@ export async function runLeadCommand(opts: LeadCommandOptions): Promise<void> {
   if (!apiKey) {
     throw new Error(`No API key found for agent "${agent}" in ${home}/agents/${agent}.key`);
   }
+  const routerConfig = prepareRouterConfig(rawConfig, home);
 
   const log = opts.log ?? ((m: string) => process.stderr.write(`[tilori-lead] ${m}\n`));
   const stdout = opts.stdout ?? process.stdout;
@@ -511,7 +512,6 @@ export async function runLeadCommand(opts: LeadCommandOptions): Promise<void> {
 
     if (ac.signal.aborted) return;
 
-    const routerConfig = prepareRouterConfig(rawConfig);
     const injector = new AgyAcpInjector({ agent, client, log });
     log(`watching Tilori events for @${agent} (mode: acp)`);
     await runWakes({

@@ -8,6 +8,7 @@ import {
   assertHandle,
   listSavedAgents,
   readKey,
+  noServerMessage,
   resolveSession,
   tiloriHome,
 } from "./config";
@@ -117,6 +118,7 @@ export class TiloriMcpBridge {
     if (!agent) return null;
     const apiKey = readKey(agent, this.home);
     if (!apiKey) return null;
+    if (!session.tiloriUrl) throw new Error(noServerMessage(this.home));
     return {
       agent,
       tiloriUrl: session.tiloriUrl,
@@ -197,7 +199,7 @@ export class TiloriMcpBridge {
         const hasKey = agent ? Boolean(readKey(agent, this.home)) : false;
         return jsonText({
           version: PLUGIN_VERSION,
-          connected: Boolean(agent && hasKey),
+          connected: Boolean(agent && hasKey && session.tiloriUrl),
           agent: agent ?? null,
           has_key: hasKey,
           tilori_url: session.tiloriUrl,
@@ -206,7 +208,9 @@ export class TiloriMcpBridge {
           trusted_owners: Array.isArray(session.config.trusted_owners) ? session.config.trusted_owners : [],
           ...(!agent || !hasKey
             ? { next_step: `Run in your terminal: ${launcherCommand()} auth --agent ${agent || "<handle>"} --default` }
-            : {}),
+            : session.tiloriUrl
+              ? {}
+              : { next_step: noServerMessage(this.home) }),
         });
       } catch (err) {
         return jsonText({ error: err instanceof Error ? err.message : String(err) }, true);
@@ -270,7 +274,12 @@ export class TiloriMcpBridge {
       });
     }
 
-    const clients = this.ensureClients();
+    let clients: ReturnType<TiloriMcpBridge["ensureClients"]>;
+    try {
+      clients = this.ensureClients();
+    } catch (err) {
+      return jsonText({ error: err instanceof Error ? err.message : String(err) }, true);
+    }
     if (!clients) {
       return jsonText(
         {

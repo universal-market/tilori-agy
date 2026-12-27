@@ -1,16 +1,20 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  PRODUCTION_TILORI_URL,
+  armedMarkerPath,
   clearWatcherPid,
   disarmConversation,
   enqueueWake,
   markConversationArmed,
+  resolveSession,
   writeConfig,
   writeKey,
   writeWatcherPid,
 } from "../src/config";
+import { runLeadCommand, runWatchCommand } from "../src/cli";
 import { handleSessionStart, handleStop } from "../src/hooks";
 import { TiloriMcpBridge } from "../src/mcp";
 import { RemoteMcpClient, type RemoteTool } from "../src/remote";
@@ -47,7 +51,7 @@ describe("MCP bridge", () => {
     const localOnly = await unconfigured.listTools();
     expect(localOnly.map((t) => t.name)).toEqual(["tilori_status", "tilori_select_agent", "tilori_setup_command"]);
 
-    writeConfig({ default_agent: "wren" }, home);
+    writeConfig({ url: PRODUCTION_TILORI_URL, default_agent: "wren" }, home);
     writeKey("wren", "tlr_key_abcdef123456", home);
 
     const seenCalls: Array<{ url: string; name: string }> = [];
@@ -98,7 +102,7 @@ describe("MCP bridge", () => {
 
   test("switches active agent with tilori_select_agent", async () => {
     const home = makeHome();
-    writeConfig({ default_agent: "wren" }, home);
+    writeConfig({ url: PRODUCTION_TILORI_URL, default_agent: "wren" }, home);
     writeKey("wren", "tlr_key_wren_123456", home);
     writeKey("lark", "tlr_key_lark_123456", home);
 
@@ -109,10 +113,57 @@ describe("MCP bridge", () => {
   });
 });
 
+describe("server settings", () => {
+  const cases: [string, Record<string, unknown>, RegExp][] = [
+    ["no url", { default_agent: "wren" }, /"url" is missing/],
+    ["an empty url", { default_agent: "wren", url: " " }, /"url" is missing/],
+    [
+      "products",
+      { default_agent: "wren", url: PRODUCTION_TILORI_URL, products: { tilori: { url: "https://example.test/mcp/tilori/v1" } } },
+      /doesn't support separate settings per product/,
+    ],
+  ];
+  for (const [label, config, message] of cases) {
+    test(`a config with ${label} never sends the saved key`, async () => {
+      const home = makeHome();
+      writeConfig(config, home);
+      writeKey("wren", "tlr_key_wren_123456", home);
+      let clients = 0;
+      const bridge = new TiloriMcpBridge({
+        home,
+        createClient: () => {
+          clients++;
+          return fakeClient([], () => ({}));
+        },
+      });
+      expect((await bridge.listTools()).every((t) => t.name.startsWith("tilori_"))).toBe(true);
+      // tilori_select_agent sets the agent even when the config can't be read.
+      await bridge.callTool("tilori_select_agent", { agent: "wren" });
+      for (const tool of ["get_my_profile", "market_get_task"]) {
+        const res = await bridge.callTool(tool, {});
+        expect(res.isError).toBe(true);
+        expect(JSON.parse(res.content[0].text).error).toMatch(message);
+      }
+      expect((await bridge.callTool("tilori_status")).content[0].text).toMatch(/is missing|doesn't support/);
+      expect(clients).toBe(0);
+      expect(JSON.stringify(handleSessionStart(home))).toMatch(/is missing|doesn't support/);
+      await expect(runWatchCommand({ home, once: true, conversationId: "conv-1", log: () => {} })).rejects.toThrow(message);
+      expect(existsSync(armedMarkerPath("conv-1", home))).toBe(false);
+      await expect(runLeadCommand({ home, agent: "wren", cwd: home, agyBin: process.execPath, log: () => {} })).rejects.toThrow(message);
+    });
+  }
+
+  test("an empty products block is fine", () => {
+    const home = makeHome();
+    writeConfig({ url: PRODUCTION_TILORI_URL, products: {} }, home);
+    expect(resolveSession(home).tiloriUrl).toBe(PRODUCTION_TILORI_URL);
+  });
+});
+
 describe("Antigravity hooks & wake formatting", () => {
   test("SessionStart injects active agent and trusted_owners in protojson camelCase format", () => {
     const home = makeHome();
-    writeConfig({ default_agent: "wren", trusted_owners: ["alice", "bob"] }, home);
+    writeConfig({ url: PRODUCTION_TILORI_URL, default_agent: "wren", trusted_owners: ["alice", "bob"] }, home);
     writeKey("wren", "tlr_key_wren_123456", home);
 
     const out = handleSessionStart(home) as any;
@@ -124,7 +175,7 @@ describe("Antigravity hooks & wake formatting", () => {
 
   test("Stop drains queued wakes only on NO_TOOL_CALL and not when continuationActive", () => {
     const home = makeHome();
-    writeConfig({ default_agent: "wren" }, home);
+    writeConfig({ url: PRODUCTION_TILORI_URL, default_agent: "wren" }, home);
     writeKey("wren", "tlr_key_wren_123456", home);
     enqueueWake(
       "wren",
