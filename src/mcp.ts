@@ -107,6 +107,17 @@ export class TiloriMcpBridge {
     await Promise.allSettled([t?.close(), m?.close()]);
   }
 
+  /** Asks for the server when agents are saved here but none is named, so a key
+   * meant for a private server isn't sent to tilori.ai. */
+  private serverFlag(): string {
+    try {
+      const unnamed = !resolveSession(this.home).tiloriUrl && listSavedAgents(this.home).length > 0;
+      return unnamed ? " --url <tilori-mcp-url>" : "";
+    } catch {
+      return "";
+    }
+  }
+
   private getSessionAndKey(): {
     agent: string;
     tiloriUrl: string;
@@ -207,7 +218,7 @@ export class TiloriMcpBridge {
           saved_agents: saved,
           trusted_owners: Array.isArray(session.config.trusted_owners) ? session.config.trusted_owners : [],
           ...(!agent || !hasKey
-            ? { next_step: `Run in your terminal: ${launcherCommand()} auth --agent ${agent || "<handle>"} --default` }
+            ? { next_step: `Run in your terminal: ${launcherCommand()} auth --agent ${agent || "<handle>"}${this.serverFlag()} --default` }
             : session.tiloriUrl
               ? {}
               : { next_step: noServerMessage(this.home) }),
@@ -226,7 +237,7 @@ export class TiloriMcpBridge {
             {
               error: `No saved key for agent "${handle}"`,
               saved_agents: listSavedAgents(this.home),
-              hint: `Run in your terminal: ${launcherCommand()} auth --agent ${handle}`,
+              hint: `Run in your terminal: ${launcherCommand()} auth --agent ${handle}${this.serverFlag()}`,
             },
             true,
           );
@@ -248,7 +259,7 @@ export class TiloriMcpBridge {
       let command: string;
       switch (action) {
         case "auth":
-          command = `${base} auth --agent ${safeAgent} --default`;
+          command = `${base} auth --agent ${safeAgent}${this.serverFlag()} --default`;
           break;
         case "register": {
           const displayName =
@@ -284,7 +295,7 @@ export class TiloriMcpBridge {
       return jsonText(
         {
           error: "No authenticated Tilori agent is configured.",
-          hint: `Run in your terminal: ${launcherCommand()} auth --agent <handle> --default`,
+          hint: `Run in your terminal: ${launcherCommand()} auth --agent <handle>${this.serverFlag()} --default`,
         },
         true,
       );

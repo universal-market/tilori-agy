@@ -9,6 +9,7 @@ import {
   disarmConversation,
   enqueueWake,
   markConversationArmed,
+  readConfig,
   resolveSession,
   writeConfig,
   writeKey,
@@ -153,6 +154,44 @@ describe("server settings", () => {
     });
   }
 
+  test("--market-url none stays off until an address is set", async () => {
+    const home = makeHome();
+    const run = async (...args: string[]) => {
+      const proc = Bun.spawn([process.execPath, join(import.meta.dir, "../src/cli.ts"), "config", ...args], {
+        env: { ...process.env, TILORI_HOME: home },
+        stdout: "ignore",
+      });
+      expect(await proc.exited).toBe(0);
+    };
+    writeConfig({ url: PRODUCTION_TILORI_URL, market_url: "https://example.test/mcp/v1", default_agent: "wren" }, home);
+    writeKey("wren", "tlr_key_wren_123456", home);
+    await run("--market-url", "none");
+    expect(resolveSession(home).marketUrl).toBeNull();
+    expect(readConfig(home).market_url).toBeUndefined();
+    const urls: string[] = [];
+    await new TiloriMcpBridge({ home, createClient: (url) => (urls.push(url), fakeClient([], () => ({}))) }).listTools();
+    expect(urls).toEqual([PRODUCTION_TILORI_URL]);
+    await run("--market-url", "https://example.test/mcp/v1");
+    expect(resolveSession(home).marketUrl).toBe("https://example.test/mcp/v1");
+    expect(readConfig(home).agy_market).toBeUndefined();
+  });
+
+  test("the auth hint asks for the server only when saved agents have none", async () => {
+    const home = makeHome();
+    const hint = async () =>
+      JSON.parse((await new TiloriMcpBridge({ home }).callTool("tilori_setup_command", { action: "auth" })).content[0].text).command;
+    expect(await hint()).not.toContain("--url");
+    writeKey("wren", "tlr_key_wren_123456", home);
+    expect(await hint()).toContain("--url <tilori-mcp-url>");
+  });
+
+  test("Stop doesn't ask for a watcher that has no server", () => {
+    const home = makeHome();
+    writeConfig({ default_agent: "wren" }, home);
+    markConversationArmed("conv-2", "wren", home);
+    expect(handleStop({ conversationId: "conv-2" }, home)).toEqual({});
+  });
+
   test("an empty products block is fine", () => {
     const home = makeHome();
     writeConfig({ url: PRODUCTION_TILORI_URL, products: {} }, home);
@@ -221,6 +260,7 @@ describe("Antigravity hooks & wake formatting", () => {
 
   test("Stop prompts re-arm when conversation is armed and watcher PID is not alive", () => {
     const home = makeHome();
+    writeConfig({ url: PRODUCTION_TILORI_URL }, home);
     const convId = "conv-test-123";
 
     // Unarmed conversation -> no-op

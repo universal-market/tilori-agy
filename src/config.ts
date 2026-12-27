@@ -21,6 +21,9 @@ export interface AgentSettings {
 export interface TiloriConfig {
   url?: string;
   market_url?: string;
+  /** False after `--market-url none`. Kept apart from market_url, which tilori-agent and
+   * the other plugins read as an address. */
+  agy_market?: boolean;
   default_agent?: string;
   trusted_owners?: string[];
   trust_server?: boolean;
@@ -138,6 +141,18 @@ export function resolveMarketUrl(tiloriUrl: string, configuredMarketUrl?: string
   return `${parsed.origin}/mcp/v1`;
 }
 
+/** The configured Market address, or "none" when it was turned off. */
+export function configuredMarket(config: TiloriConfig): string | undefined {
+  if (config.agy_market === false) return "none";
+  return typeof config.market_url === "string" ? config.market_url : undefined;
+}
+
+/** Saves a resolved Market address, or that Market is off. */
+export function withMarket(config: TiloriConfig, marketUrl: string | null): TiloriConfig {
+  const { market_url: _url, agy_market: _off, ...rest } = config;
+  return marketUrl ? { ...rest, market_url: marketUrl } : { ...rest, agy_market: false };
+}
+
 export function redactSecret(text: string, secret?: string): string {
   if (!secret) return text;
   return text.split(secret).join("[REDACTED]");
@@ -226,7 +241,7 @@ function refuseProducts(config: TiloriConfig, path: string): void {
 }
 
 export function noServerMessage(home = tiloriHome()): string {
-  return `No Tilori server is set: "url" is missing in ${configPath(home)}. Run \`auth --agent <handle> --url <tilori-mcp-url>\``;
+  return `No Tilori server is set: "url" is missing in ${configPath(home)}. Run \`auth\` again with \`--url <tilori-mcp-url>\``;
 }
 
 export function readConfig(home = tiloriHome()): TiloriConfig {
@@ -328,7 +343,7 @@ export function resolveSession(home = tiloriHome()): ResolvedSession {
   if (!rawTiloriUrl) return { home, agent, tiloriUrl: null, marketUrl: null, config };
   const tiloriUrl = validateEndpoint(rawTiloriUrl);
 
-  const rawMarketUrl = process.env.TILORI_MARKET_URL ?? (typeof config.market_url === "string" ? config.market_url : undefined);
+  const rawMarketUrl = process.env.TILORI_MARKET_URL ?? configuredMarket(config);
   const marketUrl = resolveMarketUrl(tiloriUrl, rawMarketUrl);
 
   return { home, agent, tiloriUrl, marketUrl, config };

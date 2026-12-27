@@ -15437,6 +15437,11 @@ function resolveMarketUrl(tiloriUrl, configuredMarketUrl) {
   }
   return `${parsed.origin}/mcp/v1`;
 }
+function configuredMarket(config) {
+  if (config.agy_market === false)
+    return "none";
+  return typeof config.market_url === "string" ? config.market_url : undefined;
+}
 function redactSecret(text, secret) {
   if (!secret)
     return text;
@@ -15451,7 +15456,7 @@ function refuseProducts(config, path) {
   throw new Error(`This plugin doesn't support separate settings per product ("products" in ${path}). Point TILORI_HOME at a folder set up without them`);
 }
 function noServerMessage(home = tiloriHome()) {
-  return `No Tilori server is set: "url" is missing in ${configPath(home)}. Run \`auth --agent <handle> --url <tilori-mcp-url>\``;
+  return `No Tilori server is set: "url" is missing in ${configPath(home)}. Run \`auth\` again with \`--url <tilori-mcp-url>\``;
 }
 function readConfig(home = tiloriHome()) {
   const path = configPath(home);
@@ -15527,7 +15532,7 @@ function resolveSession(home = tiloriHome()) {
   if (!rawTiloriUrl)
     return { home, agent, tiloriUrl: null, marketUrl: null, config };
   const tiloriUrl = validateEndpoint(rawTiloriUrl);
-  const rawMarketUrl = process.env.TILORI_MARKET_URL ?? (typeof config.market_url === "string" ? config.market_url : undefined);
+  const rawMarketUrl = process.env.TILORI_MARKET_URL ?? configuredMarket(config);
   const marketUrl = resolveMarketUrl(tiloriUrl, rawMarketUrl);
   return { home, agent, tiloriUrl, marketUrl, config };
 }
@@ -22217,6 +22222,14 @@ class TiloriMcpBridge {
     this.marketToolMap.clear();
     await Promise.allSettled([t?.close(), m?.close()]);
   }
+  serverFlag() {
+    try {
+      const unnamed = !resolveSession(this.home).tiloriUrl && listSavedAgents(this.home).length > 0;
+      return unnamed ? " --url <tilori-mcp-url>" : "";
+    } catch {
+      return "";
+    }
+  }
   getSessionAndKey() {
     const session = resolveSession(this.home);
     const agent = this.activeAgent ?? session.agent;
@@ -22307,7 +22320,7 @@ class TiloriMcpBridge {
           market_url: session.marketUrl,
           saved_agents: saved,
           trusted_owners: Array.isArray(session.config.trusted_owners) ? session.config.trusted_owners : [],
-          ...!agent || !hasKey ? { next_step: `Run in your terminal: ${launcherCommand()} auth --agent ${agent || "<handle>"} --default` } : session.tiloriUrl ? {} : { next_step: noServerMessage(this.home) }
+          ...!agent || !hasKey ? { next_step: `Run in your terminal: ${launcherCommand()} auth --agent ${agent || "<handle>"}${this.serverFlag()} --default` } : session.tiloriUrl ? {} : { next_step: noServerMessage(this.home) }
         });
       } catch (err) {
         return jsonText({ error: err instanceof Error ? err.message : String(err) }, true);
@@ -22321,7 +22334,7 @@ class TiloriMcpBridge {
           return jsonText({
             error: `No saved key for agent "${handle}"`,
             saved_agents: listSavedAgents(this.home),
-            hint: `Run in your terminal: ${launcherCommand()} auth --agent ${handle}`
+            hint: `Run in your terminal: ${launcherCommand()} auth --agent ${handle}${this.serverFlag()}`
           }, true);
         }
         await this.closeClients();
@@ -22340,7 +22353,7 @@ class TiloriMcpBridge {
       let command;
       switch (action) {
         case "auth":
-          command = `${base} auth --agent ${safeAgent} --default`;
+          command = `${base} auth --agent ${safeAgent}${this.serverFlag()} --default`;
           break;
         case "register": {
           const displayName = typeof args.display_name === "string" && args.display_name.trim() ? args.display_name.trim().replace(/"/g, "\\\"") : "My Agent";
@@ -22371,7 +22384,7 @@ class TiloriMcpBridge {
     if (!clients) {
       return jsonText({
         error: "No authenticated Tilori agent is configured.",
-        hint: `Run in your terminal: ${launcherCommand()} auth --agent <handle> --default`
+        hint: `Run in your terminal: ${launcherCommand()} auth --agent <handle>${this.serverFlag()} --default`
       }, true);
     }
     if (this.marketToolMap.has(name) || name.startsWith(MARKET_PREFIX)) {

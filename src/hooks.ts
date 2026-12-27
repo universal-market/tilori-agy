@@ -109,7 +109,8 @@ export function handleStop(input: HookInput, home = tiloriHome()): Record<string
     const convId = sanitizeConversationId(input.conversationId);
     if (convId) {
       const armedAgent = readArmedAgent(convId, home);
-      if (armedAgent && !isWatcherAlive(convId, home)) {
+      // watch needs "url" in the config, so don't ask for one that can't start.
+      if (armedAgent && session.config.url && !isWatcherAlive(convId, home)) {
         const pluginRoot = process.env.PLUGIN_ROOT || dirname(dirname(fileURLToPath(import.meta.url)));
         const cmd = `sh "${join(pluginRoot, "bin", "run.sh")}" cli watch --once --agent ${armedAgent}`;
         return {

@@ -82,6 +82,11 @@ function resolveMarketUrl(tiloriUrl, configuredMarketUrl) {
   }
   return `${parsed.origin}/mcp/v1`;
 }
+function configuredMarket(config) {
+  if (config.agy_market === false)
+    return "none";
+  return typeof config.market_url === "string" ? config.market_url : undefined;
+}
 function refuseProducts(config, path) {
   const { products } = config;
   if (products === undefined)
@@ -91,7 +96,7 @@ function refuseProducts(config, path) {
   throw new Error(`This plugin doesn't support separate settings per product ("products" in ${path}). Point TILORI_HOME at a folder set up without them`);
 }
 function noServerMessage(home = tiloriHome()) {
-  return `No Tilori server is set: "url" is missing in ${configPath(home)}. Run \`auth --agent <handle> --url <tilori-mcp-url>\``;
+  return `No Tilori server is set: "url" is missing in ${configPath(home)}. Run \`auth\` again with \`--url <tilori-mcp-url>\``;
 }
 function readConfig(home = tiloriHome()) {
   const path = configPath(home);
@@ -167,7 +172,7 @@ function resolveSession(home = tiloriHome()) {
   if (!rawTiloriUrl)
     return { home, agent, tiloriUrl: null, marketUrl: null, config };
   const tiloriUrl = validateEndpoint(rawTiloriUrl);
-  const rawMarketUrl = process.env.TILORI_MARKET_URL ?? (typeof config.market_url === "string" ? config.market_url : undefined);
+  const rawMarketUrl = process.env.TILORI_MARKET_URL ?? configuredMarket(config);
   const marketUrl = resolveMarketUrl(tiloriUrl, rawMarketUrl);
   return { home, agent, tiloriUrl, marketUrl, config };
 }
@@ -318,7 +323,7 @@ Fetch details with your Tilori/Market MCP tools and follow the tilori skill.`
     const convId = sanitizeConversationId(input.conversationId);
     if (convId) {
       const armedAgent = readArmedAgent(convId, home);
-      if (armedAgent && !isWatcherAlive(convId, home)) {
+      if (armedAgent && session.config.url && !isWatcherAlive(convId, home)) {
         const pluginRoot = process.env.PLUGIN_ROOT || dirname2(dirname2(fileURLToPath(import.meta.url)));
         const cmd = `sh "${join2(pluginRoot, "bin", "run.sh")}" cli watch --once --agent ${armedAgent}`;
         return {
