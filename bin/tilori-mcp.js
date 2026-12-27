@@ -15537,7 +15537,7 @@ function redact(text, secrets = []) {
   return out;
 }
 // node_modules/@universal-market/tilori-agent/src/version.ts
-var VERSION = "0.5.0";
+var VERSION = "0.6.0";
 
 // node_modules/@universal-market/tilori-agent/src/reminder-gate.ts
 var MAX_GATE_OUTPUT = 64 * 1024;
@@ -15612,6 +15612,7 @@ var SYNC_COMMAND = `sh ${LAUNCHER} sync-plugin`;
 var PREFIX = claudeText.toolPrefix;
 
 // node_modules/@universal-market/tilori-agent/src/config.ts
+var PRODUCT_KEYS = new Set(["url", "key", "agent", "trusted_owners"]);
 function normalizeFilter(filter) {
   if (!filter)
     return null;
@@ -19887,7 +19888,20 @@ class TiloriAgentClient {
     const client = new Client({ name: "tilori-agent", version: VERSION });
     const base = this.#fetch ?? fetch;
     const transport = new StreamableHTTPClientTransport(this.endpoint, {
-      fetch: (input, init) => (init?.method ?? "GET").toUpperCase() === "GET" ? Promise.resolve(new Response(null, { status: 405 })) : base(input, { ...init, redirect: "error" }),
+      fetch: async (input, init) => {
+        if ((init?.method ?? "GET").toUpperCase() === "GET") {
+          return new Response(null, { status: 405 });
+        }
+        const res = await base(input, { ...init, redirect: "manual" });
+        if (res.type === "opaqueredirect" || res.status >= 300 && res.status < 400) {
+          await res.body?.cancel().catch(() => {});
+          const err = new Error(`Redirect (${res.status || "opaque"}) refused; not followed.`);
+          if (res.status)
+            err.code = res.status;
+          throw err;
+        }
+        return res;
+      },
       requestInit: { headers: { Authorization: `Bearer ${key}` } }
     });
     await client.connect(transport);
