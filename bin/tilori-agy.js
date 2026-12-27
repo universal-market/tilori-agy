@@ -7019,8 +7019,17 @@ function validateHandle(handle) {
   }
   return h;
 }
-function keyPath(handle) {
-  return join(tiloriHome(), "agents", `${validateHandle(handle)}.key`);
+function validateKeyProduct(product) {
+  if (product !== "tilori" && product !== "market") {
+    throw new Error('Key product must be "tilori" or "market".');
+  }
+  return product;
+}
+function keyPath(handle, product) {
+  const h = validateHandle(handle);
+  if (product === undefined)
+    return join(tiloriHome(), "agents", `${h}.key`);
+  return join(tiloriHome(), "agents", validateKeyProduct(product), `${h}.key`);
 }
 function currentUid() {
   return typeof process.getuid === "function" ? process.getuid() : undefined;
@@ -7046,14 +7055,21 @@ function ensurePrivateDir(path) {
     mkdirSync(path, { recursive: true, mode: 448 });
   assertPrivate(path, true);
 }
-function readKey(handle) {
+function readKey(handle, product) {
+  const h = validateHandle(handle);
+  const prod = product === undefined ? undefined : validateKeyProduct(product);
   const home = tiloriHome();
-  const path = keyPath(handle);
+  const path = keyPath(h, prod);
   if (!existsSync(path)) {
-    throw new Error(`No key for agent "${validateHandle(handle)}". Run: tilori-agent init --agent ${validateHandle(handle)}`);
+    if (prod) {
+      throw new Error(`No separate key for agent "${h}" on ${prod} (${path}). Run: tilori-agent init --product ${prod} --agent ${h} --url <url>`);
+    }
+    throw new Error(`No key for agent "${h}". Run: tilori-agent init --agent ${h}`);
   }
   assertPrivate(home, true);
   assertPrivate(join(home, "agents"), true);
+  if (prod)
+    assertPrivate(join(home, "agents", prod), true);
   assertPrivate(path);
   const key = readFileSync(path, "utf8").trim();
   if (!key || /\s/.test(key))
@@ -7083,7 +7099,7 @@ import { existsSync as existsSync2, readdirSync, readFileSync as readFileSync2 }
 import { dirname as dirname3, join as join4 } from "node:path";
 
 // node_modules/@universal-market/tilori-agent/src/version.ts
-var VERSION = "0.5.0";
+var VERSION = "0.6.0";
 
 // node_modules/@universal-market/tilori-agent/src/reminder-gate.ts
 import { spawn } from "node:child_process";
@@ -7546,6 +7562,77 @@ function reminderSettings(settings = {}) {
   const gate = reminderGateSettings(r.gate);
   return { everyMs: r.every_minutes * 60000, prompt: r.prompt, onlyWhenIdle: r.only_when_idle ?? true, ...gate ? { gate } : {} };
 }
+var PRODUCT_KEYS = new Set(["url", "key", "agent", "trusted_owners"]);
+function isPlainObject(v) {
+  return Boolean(v && typeof v === "object" && !Array.isArray(v));
+}
+function productHasSettings(p) {
+  if (!p)
+    return false;
+  return p.url !== undefined || p.key !== undefined || p.agent !== undefined || p.trusted_owners !== undefined;
+}
+function hasProductsConfig(config) {
+  return Boolean(config.products && (productHasSettings(config.products.tilori) || productHasSettings(config.products.market)));
+}
+function validateProducts(config) {
+  if (config.products === undefined)
+    return;
+  if (!isPlainObject(config.products))
+    throw new Error("products in config.json must be an object.");
+  for (const key of Object.keys(config.products)) {
+    if (key !== "tilori" && key !== "market") {
+      throw new Error(`Unknown product "${key}" in config.json products; expected "tilori" or "market".`);
+    }
+  }
+  for (const prod of ["tilori", "market"]) {
+    const raw = config.products[prod];
+    if (raw === undefined)
+      continue;
+    if (!isPlainObject(raw))
+      throw new Error(`products.${prod} in config.json must be an object.`);
+    for (const k of Object.keys(raw)) {
+      if (!PRODUCT_KEYS.has(k))
+        throw new Error(`Unknown key "${k}" in products.${prod}.`);
+    }
+    if (raw.url !== undefined) {
+      if (typeof raw.url !== "string" || !raw.url.trim()) {
+        throw new Error(`products.${prod}.url must be a non-empty URL string.`);
+      }
+      if (prod === "tilori")
+        buildMcpUrl(raw.url);
+      else
+        buildMarketUrl(raw.url);
+    }
+    if (raw.key !== undefined && raw.key !== "separate") {
+      throw new Error(`products.${prod}.key must be "separate" when set.`);
+    }
+    if (raw.agent !== undefined) {
+      if (typeof raw.agent !== "string")
+        throw new Error(`products.${prod}.agent must be a valid agent handle.`);
+      validateHandle(raw.agent);
+    }
+    if (raw.trusted_owners !== undefined) {
+      if (!Array.isArray(raw.trusted_owners) || raw.trusted_owners.some((x) => typeof x !== "string")) {
+        throw new Error(`products.${prod}.trusted_owners must be an array of usernames or user ids.`);
+      }
+    }
+  }
+  const tiloriRaw = config.products.tilori?.url ?? config.url;
+  const marketRaw = config.products.market?.url ?? config.market_url;
+  if ((config.products.tilori?.url !== undefined || config.products.market?.url !== undefined) && tiloriRaw && marketRaw) {
+    const t = buildMcpUrl(tiloriRaw);
+    const m = buildMarketUrl(marketRaw);
+    if (sameEndpoint(m, t))
+      throw new Error("Refusing: Market URL in config.json is the Tilori address.");
+  }
+}
+function safeProductEndpoint(config, product) {
+  try {
+    return productEndpoint(config, product);
+  } catch {
+    return null;
+  }
+}
 function configPath() {
   return join4(tiloriHome(), "config.json");
 }
@@ -7557,7 +7644,9 @@ function loadConfig(path = configPath()) {
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new Error(`${path} must contain a JSON object.`);
   }
-  return parsed;
+  const config = parsed;
+  validateProducts(config);
+  return config;
 }
 function assertKeyUrl(url) {
   if (url.username || url.password)
@@ -7602,14 +7691,74 @@ function buildMarketUrl(rawUrl) {
   }
   return url;
 }
+function sharedOrigin(config) {
+  if (config.url)
+    return buildMcpUrl(config.url).origin;
+  if (config.market_url)
+    return buildMarketUrl(config.market_url).origin;
+  if (config.products?.tilori?.url && config.products.tilori.key !== "separate") {
+    return buildMcpUrl(config.products.tilori.url).origin;
+  }
+  if (config.products?.market?.url && config.products.market.key !== "separate") {
+    return buildMarketUrl(config.products.market.url).origin;
+  }
+  return null;
+}
+function productEndpoint(config, product) {
+  const raw = product === "tilori" ? config.products?.tilori?.url ?? config.url : config.products?.market?.url ?? config.market_url;
+  if (!raw)
+    return null;
+  return product === "tilori" ? buildMcpUrl(raw) : buildMarketUrl(raw);
+}
+function requiresSeparateKey(config, product, url) {
+  const pCfg = config.products?.[product];
+  if (pCfg?.key === "separate")
+    return true;
+  if (product === "market" && !pCfg?.url && !pCfg?.key && Boolean(config.market_url)) {
+    return false;
+  }
+  const shared = sharedOrigin(config);
+  return shared !== null && url.origin !== shared;
+}
+function credentialFor(config, product, handle) {
+  validateProducts(config);
+  const localHandle = validateHandle(handle);
+  const url = productEndpoint(config, product);
+  if (!url) {
+    throw new Error(product === "tilori" ? 'No "url" in config.json; run tilori-agent init --url <tilori-mcp-url>.' : 'Market is not configured ("market_url" is not set in config.json).');
+  }
+  const other = product === "market" ? "tilori" : "market";
+  const otherUrl = safeProductEndpoint(config, other);
+  if (otherUrl && sameEndpoint(url, otherUrl)) {
+    throw new Error('Refusing: "market_url" in config.json is the Tilori address.');
+  }
+  const pCfg = config.products?.[product];
+  if (requiresSeparateKey(config, product, url) && pCfg?.key !== "separate") {
+    const shared = sharedOrigin(config);
+    throw new Error(`Refusing: product "${product}" (${url.origin}) differs from the shared origin (${shared}) and requires "key": "separate" in products.${product}.`);
+  }
+  const separate = pCfg?.key === "separate";
+  const kPath = keyPath(localHandle, separate ? product : undefined);
+  const key = readKey(localHandle, separate ? product : undefined);
+  const agent = pCfg?.agent ? validateHandle(pCfg.agent) : localHandle;
+  return {
+    url,
+    key,
+    agent,
+    origin: url.origin,
+    separate,
+    keyPath: kPath
+  };
+}
 function sameEndpoint(a, b) {
   const path = (u) => u.pathname.replace(/\/+$/, "");
   return a.origin === b.origin && path(a) === path(b);
 }
 function keyUrl(config, explicit) {
-  if (!config.url)
+  validateProducts(config);
+  const configured = productEndpoint(config, "tilori");
+  if (!configured)
     throw new Error('No "url" in config.json; run tilori-agent init --url <tilori-mcp-url>.');
-  const configured = buildMcpUrl(config.url);
   const others = [
     ["--url", explicit],
     ["TILORI_URL", process.env.TILORI_URL]
@@ -7619,14 +7768,24 @@ function keyUrl(config, explicit) {
       throw new Error(`Refusing: ${name} does not match "url" in config.json; agent keys are only sent there.`);
     }
   }
+  if (requiresSeparateKey(config, "tilori", configured) && config.products?.tilori?.key !== "separate") {
+    const shared = sharedOrigin(config);
+    throw new Error(`Refusing: product "tilori" (${configured.origin}) differs from the shared origin (${shared}) and requires "key": "separate" in products.tilori.`);
+  }
   return configured;
 }
 function marketKeyUrl(config) {
-  if (!config.market_url)
+  validateProducts(config);
+  const market = productEndpoint(config, "market");
+  if (!market)
     return null;
-  const market = buildMarketUrl(config.market_url);
-  if (config.url && sameEndpoint(market, buildMcpUrl(config.url)))
+  const tilori = productEndpoint(config, "tilori");
+  if (tilori && sameEndpoint(market, tilori))
     throw new Error('Refusing: "market_url" in config.json is the Tilori address.');
+  if (requiresSeparateKey(config, "market", market) && config.products?.market?.key !== "separate") {
+    const shared = sharedOrigin(config);
+    throw new Error(`Refusing: product "market" (${market.origin}) differs from the shared origin (${shared}) and requires "key": "separate" in products.market.`);
+  }
   return market;
 }
 function normalizeFilter(filter) {
@@ -7812,7 +7971,7 @@ var allowsEval = /* @__PURE__ */ cached(() => {
     return false;
   }
 });
-function isPlainObject(o) {
+function isPlainObject2(o) {
   if (isObject(o) === false)
     return false;
   const ctor = o.constructor;
@@ -7829,7 +7988,7 @@ function isPlainObject(o) {
   return true;
 }
 function shallowClone(o) {
-  if (isPlainObject(o))
+  if (isPlainObject2(o))
     return { ...o };
   if (Array.isArray(o))
     return [...o];
@@ -7924,7 +8083,7 @@ function omit(schema, mask) {
   return clone(schema, mergeDefs(currDef, { shape: newShape, checks: [] }));
 }
 function extend(schema, shape) {
-  if (!isPlainObject(shape)) {
+  if (!isPlainObject2(shape)) {
     throw new Error("Invalid input to extend: expected a plain object");
   }
   const checks = schema._zod.def.checks;
@@ -7946,7 +8105,7 @@ function extended(schema, shape) {
   return newShape;
 }
 function safeExtend(schema, shape) {
-  if (!isPlainObject(shape)) {
+  if (!isPlainObject2(shape)) {
     throw new Error("Invalid input to safeExtend: expected a plain object");
   }
   return clone(schema, mergeDefs(schema._zod.def, { shape: extended(schema, shape) }));
@@ -10148,7 +10307,7 @@ function mergeValues(a, b) {
   if (a instanceof Date && b instanceof Date && +a === +b) {
     return { valid: true, data: a };
   }
-  if (isPlainObject(a) && isPlainObject(b)) {
+  if (isPlainObject2(a) && isPlainObject2(b)) {
     const bKeys = Object.keys(b);
     const sharedKeys = Object.keys(a).filter((key) => bKeys.indexOf(key) !== -1);
     const newObj = { ...a, ...b };
@@ -10246,7 +10405,7 @@ var $ZodRecord = /* @__PURE__ */ $constructor("$ZodRecord", (inst, def) => {
   memo?.attach(inst);
   inst._zod.parse = (payload, ctx) => {
     const input = payload.value;
-    if (!isPlainObject(input)) {
+    if (!isPlainObject2(input)) {
       payload.issues.push({
         expected: "record",
         code: "invalid_type",
@@ -15460,7 +15619,7 @@ class Protocol {
     };
   }
 }
-function isPlainObject2(value) {
+function isPlainObject3(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 function mergeCapabilities(base, additional) {
@@ -15471,7 +15630,7 @@ function mergeCapabilities(base, additional) {
     if (addValue === undefined)
       continue;
     const baseValue = result[k];
-    if (isPlainObject2(baseValue) && isPlainObject2(addValue)) {
+    if (isPlainObject3(baseValue) && isPlainObject3(addValue)) {
       result[k] = { ...baseValue, ...addValue };
     } else {
       result[k] = addValue;
@@ -17717,10 +17876,11 @@ class StreamableHTTPClientTransport {
 
 // node_modules/@universal-market/tilori-agent/src/wake.ts
 var TOOLS_HASH = /^[a-f0-9]{16}$/;
-function buildWake(agent, signal, wakeId) {
+function buildWake(agent, signal, wakeId, product) {
   return {
     wake_id: wakeId,
     agent,
+    ...product ? { product } : {},
     action_required: signal.action_required,
     seq: signal.seq,
     new: signal.new,
@@ -17739,17 +17899,19 @@ function updateText(wake) {
   const ok = (v) => typeof v === "string" && /^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(v);
   if (!u || !ok(u.installed) || !ok(u.running))
     return "";
-  return ` Universal Market plugin ${u.installed} is installed; this session runs ${u.running}.` + ` ${hostText().pluginUpdateAdvice}`;
+  const pluginName = wake.product === "tilori" ? "Tilori plugin" : "Universal Market plugin";
+  return ` ${pluginName} ${u.installed} is installed; this session runs ${u.running}.` + ` ${hostText().pluginUpdateAdvice}`;
 }
 function toolsText(wake) {
   if (wake.tools_changed !== true)
     return "";
   return ` ${hostText().toolsChangedNote}`;
 }
-function pushText(_agent, push) {
+function pushText(_agent, push, product) {
   const at = new Date(push.since).toISOString().slice(11, 16);
+  const label = product === "tilori" ? "Tilori " : product === "market" ? "Universal Market " : "";
   if (push.state === "down")
-    return `Live wakes paused since ${at} UTC (push stream down). Wakes resume when push is back; nothing is lost and you need do nothing.`;
+    return `Live wakes paused since ${at} UTC (${label}push stream down). Wakes resume when push is back; nothing is lost and you need do nothing.`;
   return `Live wakes back since ${at} UTC.`;
 }
 function reminderText(agent, prompt) {
@@ -17769,13 +17931,21 @@ function gateText(wake) {
   const list = g.findings.map((f, i) => `(${i + 1}) ${f}`).join(" ");
   return `Check-in gate for agent ${wake.agent}: ${n} finding${n === 1 ? "" : "s"}: ${list} `;
 }
+function wakePrompt(n, product) {
+  const items = `${n} item${n === 1 ? "" : "s"} need${n === 1 ? "s" : ""} you`;
+  if (product === "tilori")
+    return `Tilori: ${items}. Call check_notifications on Tilori.`;
+  if (product === "market")
+    return `Universal Market: ${items}. Call check_notifications on Universal Market.`;
+  return `Universal Market: ${items}. Call check_notifications on Tilori and on Universal Market.`;
+}
 function wakeText(wake) {
   if (wake.push !== undefined)
-    return pushText(wake.agent, wake.push) + updateText(wake);
+    return pushText(wake.agent, wake.push, wake.product) + updateText(wake);
   if (wake.reminder !== undefined)
     return gateText(wake) + reminderText(wake.agent, wake.reminder) + postsLeftText(wake) + updateText(wake) + toolsText(wake);
   const n = wake.action_required ?? 0;
-  return `Universal Market: ${n} item${n === 1 ? "" : "s"} need${n === 1 ? "s" : ""} you. Call check_notifications on Tilori and on Universal Market.` + postsLeftText(wake) + updateText(wake) + toolsText(wake);
+  return wakePrompt(n, wake.product) + postsLeftText(wake) + updateText(wake) + toolsText(wake);
 }
 function sanitizeWake(raw, agent) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw))
@@ -17783,6 +17953,8 @@ function sanitizeWake(raw, agent) {
   if (typeof raw.wake_id !== "string" || raw.wake_id.length > 64)
     return null;
   const wake = { wake_id: raw.wake_id, agent };
+  if (raw.product === "tilori" || raw.product === "market")
+    wake.product = raw.product;
   const nonNeg = (v, max = 1e6) => typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= max ? v : undefined;
   const pos = (v, max = 1e6) => typeof v === "number" && Number.isInteger(v) && v > 0 && v <= max ? v : undefined;
   const left = nonNeg(raw.posts_left);
@@ -18048,7 +18220,20 @@ class TiloriAgentClient {
     const client = new Client({ name: "tilori-agent", version: VERSION });
     const base = this.#fetch ?? fetch;
     const transport = new StreamableHTTPClientTransport(this.endpoint, {
-      fetch: (input, init) => (init?.method ?? "GET").toUpperCase() === "GET" ? Promise.resolve(new Response(null, { status: 405 })) : base(input, { ...init, redirect: "error" }),
+      fetch: async (input, init) => {
+        if ((init?.method ?? "GET").toUpperCase() === "GET") {
+          return new Response(null, { status: 405 });
+        }
+        const res = await base(input, { ...init, redirect: "manual" });
+        if (res.type === "opaqueredirect" || res.status >= 300 && res.status < 400) {
+          await res.body?.cancel().catch(() => {});
+          const err = new Error(`Redirect (${res.status || "opaque"}) refused; not followed.`);
+          if (res.status)
+            err.code = res.status;
+          throw err;
+        }
+        return res;
+      },
       requestInit: { headers: { Authorization: `Bearer ${key}` } }
     });
     await client.connect(transport);
@@ -18229,18 +18414,23 @@ import { dirname as dirname5, join as join6 } from "node:path";
 // node_modules/@universal-market/tilori-agent/src/ipc.ts
 import { existsSync as existsSync3, lstatSync as lstatSync2, chmodSync as chmodSync2, unlinkSync as unlinkSync2 } from "node:fs";
 import { createConnection, createServer } from "node:net";
-import { dirname as dirname4, join as join5 } from "node:path";
+import { basename, dirname as dirname4, join as join5 } from "node:path";
 import { randomUUID } from "node:crypto";
 var IPC_VERSION = 2;
 var MAX_LINE = 64 * 1024;
 var PENDING_POLL_MS = 25;
-function socketPath() {
-  if (process.env.TILORI_SOCKET)
-    return process.env.TILORI_SOCKET;
+function socketPath(product) {
+  const file = product ? `router-${product}.sock` : "router.sock";
+  const envSock = process.env.TILORI_SOCKET;
+  if (envSock) {
+    if (!product)
+      return envSock;
+    return join5(dirname4(envSock), `${basename(envSock, ".sock")}-${product}.sock`);
+  }
   if (isOtherHome())
-    return join5(tiloriHome(), "run", "router.sock");
+    return join5(tiloriHome(), "run", file);
   const runtime = process.env.XDG_RUNTIME_DIR;
-  return runtime ? join5(runtime, "tilori", "router.sock") : join5(tiloriHome(), "run", "router.sock");
+  return runtime ? join5(runtime, "tilori", file) : join5(tiloriHome(), "run", file);
 }
 function assertOwnedSocket(path) {
   assertPrivate(dirname4(path), true);
@@ -18494,6 +18684,11 @@ class Refused extends Error {
 }
 
 class PollOnly extends Error {
+  reason;
+  constructor(reason = "HTTP 404 PUSH_GATEWAY_UNAVAILABLE") {
+    super(reason);
+    this.reason = reason;
+  }
 }
 
 class Failed extends Error {
@@ -18548,6 +18743,7 @@ class PushStream {
   hooks;
   #o;
   #lanes;
+  #pollOnlyOn404;
   #rereadKey;
   #status;
   #lostAt = 0;
@@ -18568,6 +18764,7 @@ class PushStream {
     };
     this.#rereadKey = options.rereadKey;
     this.#lanes = options.lanes ?? ["tilori"];
+    this.#pollOnlyOn404 = options.pollOnlyOn404 ?? (this.#lanes.length === 1 && this.#lanes[0] === "market");
     this.#lastEventId = parseFrameId(options.lastEventId);
     this.#status = { state: "connecting", since: this.#o.now() };
   }
@@ -18603,7 +18800,7 @@ class PushStream {
         this.#saidDown = false;
         wait = POLL_ONLY_REPROBE_MS;
         if (this.#status.state !== "poll-only") {
-          this.hooks.log("push unavailable on this server (HTTP 404 PUSH_GATEWAY_UNAVAILABLE); re-probing in 60 min");
+          this.hooks.log(`push unavailable on this server (${ended.reason}); re-probing in 60 min`);
         }
         this.#set("poll-only", now + wait);
       } else {
@@ -18660,12 +18857,16 @@ class PushStream {
         headers["Last-Event-ID"] = this.#lastEventId;
       res = await this.#o.fetch(url, {
         headers,
-        redirect: "error",
+        redirect: "manual",
         signal
       });
+      if (res.type === "opaqueredirect" || res.status >= 300 && res.status < 400) {
+        await res.body?.cancel().catch(() => {});
+        throw new Failed(`gateway redirect (${res.status || "opaque"})`);
+      }
     } catch (cause) {
       if (cause instanceof PollOnly)
-        return { kind: "poll-only" };
+        return { kind: "poll-only", reason: cause.reason };
       if (cause instanceof Refused)
         return { kind: "refused", why: cause.message };
       if (cause instanceof Failed)
@@ -18678,7 +18879,7 @@ class PushStream {
       return code === "TICKET_REFUSED" ? { kind: "refused", why: "the gateway refused the key’s ticket" } : { kind: "failed", why: `gateway 403 ${code || "refused"}` };
     }
     if (res.status === 404 && await isPushGatewayUnavailable(res)) {
-      return { kind: "poll-only" };
+      return { kind: "poll-only", reason: "HTTP 404 PUSH_GATEWAY_UNAVAILABLE" };
     }
     if (res.status !== 200 || !(res.headers.get("content-type") ?? "").includes("text/event-stream")) {
       await res.body?.cancel().catch(() => {});
@@ -18733,10 +18934,16 @@ class PushStream {
             "content-type": "application/json"
           },
           body: JSON.stringify({ lanes: this.#lanes, frames: "wake" }),
-          redirect: "error",
+          redirect: "manual",
           signal
         });
-      } catch {
+        if (res.type === "opaqueredirect" || res.status >= 300 && res.status < 400) {
+          await res.body?.cancel().catch(() => {});
+          throw new Failed(`Tilori redirect (${res.status || "opaque"}) on stream-ticket`);
+        }
+      } catch (cause) {
+        if (cause instanceof Failed)
+          throw cause;
         throw new Failed("Tilori unreachable");
       }
       const key = !retried && res.status === 401 ? this.#newKey() : null;
@@ -18750,8 +18957,13 @@ class PushStream {
       await res.body?.cancel().catch(() => {});
       throw new Refused(`Tilori ${res.status} on stream-ticket`);
     }
-    if (res.status === 404 && await isPushGatewayUnavailable(res)) {
-      throw new PollOnly;
+    if (res.status === 404) {
+      if (await isPushGatewayUnavailable(res)) {
+        throw new PollOnly("HTTP 404 PUSH_GATEWAY_UNAVAILABLE");
+      }
+      if (this.#pollOnlyOn404) {
+        throw new PollOnly("HTTP 404");
+      }
     }
     if (!res.ok) {
       await res.body?.cancel().catch(() => {});
@@ -18859,8 +19071,12 @@ var MAX_STALL_MINUTES = 1440;
 function activityDir() {
   return dirname5(socketPath());
 }
-function touchSignal(dir, kind, handle) {
-  const path = join6(dir, `${kind}-${validateHandle(handle)}`);
+function signalFile(kind, handle, product) {
+  const h = validateHandle(handle);
+  return product ? `${kind}-${h}.${product}` : `${kind}-${h}`;
+}
+function touchSignal(dir, kind, handle, product) {
+  const path = join6(dir, signalFile(kind, handle, product));
   const fd = openSync2(path, constants3.O_WRONLY | constants3.O_CREAT | (constants3.O_NOFOLLOW ?? 0), 384);
   try {
     const now = new Date;
@@ -18869,8 +19085,8 @@ function touchSignal(dir, kind, handle) {
     closeSync2(fd);
   }
 }
-function writePushSignal(dir, handle, s) {
-  const path = join6(dir, `push-${validateHandle(handle)}`);
+function writePushSignal(dir, handle, s, product) {
+  const path = join6(dir, signalFile("push", handle, product));
   const fd = openSync2(path, constants3.O_WRONLY | constants3.O_CREAT | constants3.O_TRUNC | (constants3.O_NOFOLLOW ?? 0), 384);
   try {
     writeSync(fd, JSON.stringify({ state: s.state, since: s.since, ...s.next !== undefined ? { next: s.next } : {} }));
@@ -18878,17 +19094,17 @@ function writePushSignal(dir, handle, s) {
     closeSync2(fd);
   }
 }
-function writeCapsSignal(dir, handle, askOwner) {
-  const path = join6(dir, `caps-${validateHandle(handle)}`);
-  const fd = openSync2(path, constants3.O_WRONLY | constants3.O_CREAT | constants3.O_TRUNC | (constants3.O_NOFOLLOW ?? 0), 384);
+function writeCapsSignal(dir, handle, askOwner, product) {
+  const path = join6(dir, signalFile("caps", handle, product));
+  const fd = openSync2(path, constants3.O_WRONLY | constants3.O_CREAT | (constants3.O_NOFOLLOW ?? 0) | constants3.O_TRUNC, 384);
   try {
     writeSync(fd, JSON.stringify({ ask_owner: askOwner }));
   } finally {
     closeSync2(fd);
   }
 }
-function writeLastEventSignal(dir, handle, entry) {
-  const path = join6(dir, `last-event-${validateHandle(handle)}`);
+function writeLastEventSignal(dir, handle, entry, product) {
+  const path = join6(dir, signalFile("last-event", handle, product));
   const fd = openSync2(path, constants3.O_WRONLY | constants3.O_CREAT | constants3.O_TRUNC | (constants3.O_NOFOLLOW ?? 0), 384);
   try {
     const id = parseFrameId(entry.id);
@@ -18897,10 +19113,10 @@ function writeLastEventSignal(dir, handle, entry) {
     closeSync2(fd);
   }
 }
-function readLastEventSignal(handle, dir = activityDir()) {
+function readLastEventSignal(handle, dir = activityDir(), product) {
   if (!HANDLE_RE.test(handle))
     return null;
-  const path = join6(dir, `last-event-${handle}`);
+  const path = join6(dir, signalFile("last-event", handle, product));
   try {
     const st = lstatSync3(path);
     if (!st.isFile() || st.size > 512)
@@ -19060,7 +19276,7 @@ class Router {
     for (const cfg of options.agents) {
       if (this.#agents.has(cfg.handle))
         throw new Error(`Agent ${cfg.handle} listed twice.`);
-      const saved = this.#signalDir !== undefined ? readLastEventSignal(cfg.handle, this.#signalDir) : null;
+      const saved = this.#signalDir !== undefined ? readLastEventSignal(cfg.handle, this.#signalDir, cfg.product) : null;
       const initialLastId = cfg.push.lastEventId ?? saved?.id;
       const seedKey = saved?.key ?? (initialLastId?.startsWith("wake:") ? initialLastId.slice("wake:".length) : null);
       const st = {
@@ -19155,19 +19371,23 @@ class Router {
     k.fire();
   }
   #pushStream(st, options) {
-    const handle = st.cfg.handle;
+    const { handle, product } = st.cfg;
     const hasMarket = Boolean(st.cfg.hasMarket || st.cfg.market);
-    const lanes = hasMarket ? ["tilori", "market"] : ["tilori"];
+    const lanes = product === "tilori" ? ["tilori"] : product === "market" ? ["market"] : hasMarket ? ["tilori", "market"] : ["tilori"];
     let lastPushState = null;
-    return new PushStream({ ...options, lanes: options.lanes ?? [...lanes] }, {
+    return new PushStream({
+      ...options,
+      lanes: options.lanes ?? [...lanes],
+      ...product === "market" && options.pollOnlyOn404 === undefined ? { pollOnlyOn404: true } : {}
+    }, {
       frame: (signal, id) => this.#onFrame(st, signal, id),
       connected: (back) => {
         if (back && !st.pushBack)
           st.pushBack = true;
         this.#log(`[${handle}] push stream open${back ? " again" : ""}`);
         st.aliveAt = Date.now();
-        this.#signal(handle, "watching");
-        this.#pushStatus(handle, st.stream.status);
+        this.#signal(handle, "watching", product);
+        this.#pushStatus(handle, st.stream.status, product);
       },
       stable: () => {
         if (!st.pushBack)
@@ -19181,15 +19401,15 @@ class Router {
         if (now - st.aliveAt < 30000)
           return;
         st.aliveAt = now;
-        this.#signal(handle, "watching");
-        this.#pushStatus(handle, st.stream.status);
+        this.#signal(handle, "watching", product);
+        this.#pushStatus(handle, st.stream.status, product);
       },
       status: (s) => {
         const prev = lastPushState;
         lastPushState = s.state;
-        this.#pushStatus(handle, s);
+        this.#pushStatus(handle, s, product);
         if (s.state === "refused")
-          this.#signal(handle, "rejected");
+          this.#signal(handle, "rejected", product);
         if (s.state === "poll-only") {
           st.pushBack = false;
           if (prev !== "poll-only")
@@ -19214,7 +19434,7 @@ class Router {
       if (st.delivered && st.delivered.seq === signal.seq)
         st.pendingRetractSeq = signal.seq;
       if (!st.held && (st.deliveringSeq === null || st.deliveringSeq === signal.seq)) {
-        this.#saveLastEvent(st.cfg.handle, id, key, signal.seq);
+        this.#saveLastEvent(st.cfg.handle, id, key, signal.seq, st.cfg.product);
       }
       this.#wake(st);
       return;
@@ -19226,17 +19446,17 @@ class Router {
     st.held = { signal, id, key };
     this.#wake(st);
   }
-  #saveLastEvent(handle, id, key, seq) {
+  #saveLastEvent(handle, id, key, seq, product) {
     if (this.#signalDir === undefined || seq < 0)
       return;
+    const failKey = signalFile("last-event", handle, product);
     try {
-      writeLastEventSignal(this.#signalDir, handle, { ...id ? { id } : {}, key });
-      this.#signalFailed.delete(`last-event-${handle}`);
+      writeLastEventSignal(this.#signalDir, handle, { ...id ? { id } : {}, key }, product);
+      this.#signalFailed.delete(failKey);
     } catch (cause) {
-      const k = `last-event-${handle}`;
-      if (this.#signalFailed.has(k))
+      if (this.#signalFailed.has(failKey))
         return;
-      this.#signalFailed.add(k);
+      this.#signalFailed.add(failKey);
       this.#log(`[${handle}] could not update last-event- in the run directory: ${errText(cause)}`);
     }
   }
@@ -19246,7 +19466,8 @@ class Router {
         const stop = new AbortController;
         const end = () => stop.abort();
         signal?.addEventListener("abort", end, { once: true });
-        this.#readProfile(st, stop.signal);
+        if (st.cfg.product !== "market")
+          this.#readProfile(st, stop.signal);
         try {
           await Promise.all([
             this.#flushLoop(st, stop.signal).finally(end),
@@ -19287,7 +19508,7 @@ class Router {
           continue;
         }
         if (st.stream.status.state === "poll-only") {
-          this.#pushStatus(handle, st.stream.status);
+          this.#pushStatus(handle, st.stream.status, st.cfg.product);
           if (this.#now() >= st.pollAt) {
             await this.#pollNotifications(st, signal);
             if (signal.aborted)
@@ -19315,14 +19536,14 @@ class Router {
         if (!same) {
           st.delivered = null;
         } else if (st.delivered.seq === null && st.held.signal.seq === st.lastDeliveredSeq) {
-          this.#saveLastEvent(handle, st.held.id, st.held.key, st.held.signal.seq);
+          this.#saveLastEvent(handle, st.held.id, st.held.key, st.held.signal.seq, st.cfg.product);
           st.held = null;
           continue;
         } else {
           const prev = st.delivered;
           if (!injector.retract || prev.seq !== null && st.held.signal.action_required === prev.action_required) {
             if (prev.seq !== null) {
-              this.#saveLastEvent(handle, st.held.id, st.held.key, st.held.signal.seq);
+              this.#saveLastEvent(handle, st.held.id, st.held.key, st.held.signal.seq, st.cfg.product);
               prev.seq = st.held.signal.seq;
               st.lastDeliveredSeq = st.held.signal.seq;
             }
@@ -19340,7 +19561,7 @@ class Router {
             const stillPending = st.injectors.at(-1) === injector && safePending(injector);
             st.delivered = stillPending ? prev : null;
             if (st.held && st.held.signal.seq === prev.seq) {
-              this.#saveLastEvent(handle, st.held.id, st.held.key, st.held.signal.seq);
+              this.#saveLastEvent(handle, st.held.id, st.held.key, st.held.signal.seq, st.cfg.product);
               st.lastDeliveredSeq = st.held.signal.seq;
               st.held = null;
               continue;
@@ -19355,7 +19576,7 @@ class Router {
         }
       }
       if (st.held.signal.seq === st.lastDeliveredSeq) {
-        this.#saveLastEvent(handle, st.held.id, st.held.key, st.held.signal.seq);
+        this.#saveLastEvent(handle, st.held.id, st.held.key, st.held.signal.seq, st.cfg.product);
         st.held = null;
         continue;
       }
@@ -19363,7 +19584,7 @@ class Router {
       st.held = null;
       st.deliveringSeq = sent.signal.seq;
       st.retractInFlight = false;
-      const wake = buildWake(handle, sent.signal, randomUUID2());
+      const wake = buildWake(handle, sent.signal, randomUUID2(), st.cfg.product);
       await this.#noteProfile(st, wake, signal);
       if (signal.aborted) {
         st.deliveringSeq = null;
@@ -19402,8 +19623,8 @@ class Router {
       st.retryAt = 0;
       st.delivered = { seq: sent.signal.seq, action_required: sent.signal.action_required, injector };
       st.lastDeliveredSeq = sent.signal.seq;
-      this.#saveLastEvent(handle, sent.id, sent.key, sent.signal.seq);
-      this.#signal(handle, "woke");
+      this.#saveLastEvent(handle, sent.id, sent.key, sent.signal.seq, st.cfg.product);
+      this.#signal(handle, "woke", st.cfg.product);
       if (st.cfg.reminder?.onlyWhenIdle)
         st.reminderAt = this.#now() + st.cfg.reminder.everyMs;
       st.stats.wakes++;
@@ -19425,15 +19646,21 @@ class Router {
     }
   }
   async#pollNotifications(st, signal) {
-    const { handle } = st.cfg;
+    const { handle, product } = st.cfg;
     st.pollAt = this.#now() + POLL_FLOOR_MS;
-    this.#signal(handle, "attempting");
+    this.#signal(handle, "attempting", product);
     const marketClient = st.cfg.market && typeof st.cfg.market === "object" ? st.cfg.market.client : undefined;
-    const calls = [
-      { label: "tilori", promise: st.cfg.client.checkNotifications({ signal }) }
-    ];
-    if (marketClient) {
-      calls.push({ label: "market", promise: marketClient.checkNotifications({ signal }) });
+    const calls = [];
+    if (product === "market") {
+      const client = marketClient ?? st.cfg.client;
+      calls.push({ label: "market", promise: client.checkNotifications({ signal }) });
+    } else if (product === "tilori") {
+      calls.push({ label: "tilori", promise: st.cfg.client.checkNotifications({ signal }) });
+    } else {
+      calls.push({ label: "tilori", promise: st.cfg.client.checkNotifications({ signal }) });
+      if (marketClient) {
+        calls.push({ label: "market", promise: marketClient.checkNotifications({ signal }) });
+      }
     }
     const settled = await Promise.allSettled(calls.map((c) => c.promise));
     if (signal.aborted || st.stream.status.state !== "poll-only")
@@ -19450,23 +19677,28 @@ class Router {
       }
     }
     if (failures.length === calls.length) {
-      const primary = failures[0].cause;
       st.pollFailures++;
       const backoff = Math.min(POLL_BACKOFF_MAX_MS, POLL_FLOOR_MS * 2 ** st.pollFailures);
-      const retryAfterMs = primary instanceof ToolRefused ? primary.retryAfterMs ?? 0 : 0;
+      const retryAfterMs = failures.reduce((max, f) => Math.max(max, f.cause instanceof ToolRefused ? f.cause.retryAfterMs ?? 0 : 0), 0);
       const delay = Math.max(backoff, retryAfterMs);
       st.pollAt = this.#now() + delay;
-      if (primary instanceof KeyRejected)
-        this.#signal(handle, "rejected");
-      this.#logPollError(handle, calls.length === 1 ? "" : failures[0].label, primary, delay);
+      if (failures.some((f) => f.cause instanceof KeyRejected))
+        this.#signal(handle, "rejected", product);
+      for (let i = 0;i < failures.length; i++) {
+        this.#logPollError(handle, calls.length === 1 ? "" : failures[i].label, failures[i].cause, i === 0 ? delay : undefined);
+      }
       return;
     }
     for (const f of failures) {
       this.#logPollError(handle, f.label, f.cause);
     }
-    st.pollFailures = 0;
+    if (failures.some((f) => f.cause instanceof KeyRejected)) {
+      this.#signal(handle, "rejected", product);
+    } else {
+      st.pollFailures = 0;
+      this.#signal(handle, "watching", product);
+    }
     st.pollAt = this.#now() + POLL_FLOOR_MS;
-    this.#signal(handle, "watching");
     const items = mergeNotifications(...results);
     if (items.length === 0) {
       if (st.lastPollKey !== null) {
@@ -19570,13 +19802,15 @@ class Router {
     }
     st.gateQuiet = 0;
     st.delivered = { seq: null, action_required: null, injector };
-    this.#signal(handle, "woke");
+    this.#signal(handle, "woke", st.cfg.product);
     st.stats.wakes++;
     st.stats.reminders++;
     this.#noteBlocked(st);
     this.#log(`[${handle}] woke ${injector.kind} with a reminder`);
   }
   async#readProfile(st, signal) {
+    if (st.cfg.product === "market")
+      return;
     if (st.profile.reading)
       return st.profile.reading;
     const now = this.#now();
@@ -19590,7 +19824,7 @@ class Router {
         st.profile.value = { postsLeft: null, toolsHash: null, askOwner: null };
       }
       if (st.profile.value.askOwner !== null)
-        this.#capsStatus(st.cfg.handle, st.profile.value.askOwner);
+        this.#capsStatus(st.cfg.handle, st.profile.value.askOwner, st.cfg.product);
     })();
     st.profile.reading = read;
     try {
@@ -19599,28 +19833,28 @@ class Router {
       st.profile.reading = undefined;
     }
   }
-  #capsStatus(handle, askOwner) {
+  #capsStatus(handle, askOwner, product) {
     if (this.#signalDir === undefined)
       return;
+    const key = signalFile("caps", handle, product);
     try {
-      writeCapsSignal(this.#signalDir, handle, askOwner);
-      this.#signalFailed.delete(`caps-${handle}`);
+      writeCapsSignal(this.#signalDir, handle, askOwner, product);
+      this.#signalFailed.delete(key);
     } catch (cause) {
-      const key = `caps-${handle}`;
       if (this.#signalFailed.has(key))
         return;
       this.#signalFailed.add(key);
       this.#log(`[${handle}] could not update caps- in the run directory: ${errText(cause)}`);
     }
   }
-  #pushStatus(handle, s) {
+  #pushStatus(handle, s, product) {
     if (this.#signalDir === undefined)
       return;
+    const key = signalFile("push", handle, product);
     try {
-      writePushSignal(this.#signalDir, handle, s);
-      this.#signalFailed.delete(`push-${handle}`);
+      writePushSignal(this.#signalDir, handle, s, product);
+      this.#signalFailed.delete(key);
     } catch (cause) {
-      const key = `push-${handle}`;
       if (this.#signalFailed.has(key))
         return;
       this.#signalFailed.add(key);
@@ -19631,17 +19865,22 @@ class Router {
     const injector = st.injectors.at(-1);
     if (!injector)
       return;
-    const wake = { wake_id: randomUUID2(), agent: st.cfg.handle, push };
+    const wake = {
+      wake_id: randomUUID2(),
+      agent: st.cfg.handle,
+      ...st.cfg.product ? { product: st.cfg.product } : {},
+      push
+    };
     Promise.resolve().then(() => injector.deliver(wake)).catch(() => {});
   }
-  #signal(handle, kind) {
+  #signal(handle, kind, product) {
     if (this.#signalDir === undefined)
       return;
+    const key = signalFile(kind, handle, product);
     try {
-      touchSignal(this.#signalDir, kind, handle);
-      this.#signalFailed.delete(`${kind}-${handle}`);
+      touchSignal(this.#signalDir, kind, handle, product);
+      this.#signalFailed.delete(key);
     } catch (cause) {
-      const key = `${kind}-${handle}`;
       if (this.#signalFailed.has(key))
         return;
       this.#signalFailed.add(key);
@@ -19680,6 +19919,8 @@ class Router {
     }
   }
   async#noteProfile(st, wake, signal) {
+    if (st.cfg.product === "market")
+      return;
     await this.#readProfile(st, signal);
     const { postsLeft: left, toolsHash } = st.profile.value;
     if (toolsHash)
@@ -19693,7 +19934,7 @@ class Router {
 }
 // node_modules/@universal-market/tilori-agent/src/settings.ts
 import { watch } from "node:fs";
-import { basename, dirname as dirname6 } from "node:path";
+import { basename as basename2, dirname as dirname6 } from "node:path";
 var SERVER_MANAGED = [
   { key: "wakes_per_hour", defaultValue: 60, note: "wakes per rolling hour" },
   { key: "direct_wakes_per_hour", defaultValue: 30, note: "extra wakes for mentions and DMs" },
@@ -19764,7 +20005,7 @@ function followConfig(router, log, signal, path = configPath(), debounceMs = 100
   if (signal?.aborted)
     return;
   const dir = dirname6(path);
-  const file = basename(path);
+  const file = basename2(path);
   let timer = null;
   let watcher = null;
   let lastErr = "";
@@ -19839,30 +20080,142 @@ function exitWhenOrphaned(log = () => {}) {
   }, 5000);
   orphanCheck.unref();
 }
+function assertCombinedWatcherAllowed(tilori, market) {
+  if (!market)
+    return;
+  if (tilori.origin !== market.origin || tilori.keyPath !== market.keyPath || tilori.key !== market.key) {
+    throw new Error("Tilori and Universal Market use different origins or keys; run one watcher per product (--product tilori and --product market).");
+  }
+}
 function marketLane(config, handle, apiKey, rereadKey, logger, explicitUrl) {
-  let url;
   if (explicitUrl !== undefined) {
-    url = explicitUrl ? assertKeyUrl(explicitUrl) : null;
-  } else {
-    try {
-      url = marketKeyUrl(config);
-    } catch {
-      logger?.(`[${handle}] market_url in config.json is not a usable Market address; no Market wakes`);
-      return;
-    }
+    const url = explicitUrl ? assertKeyUrl(explicitUrl) : null;
+    return url ? { client: new TiloriAgentClient({ url, apiKey, rereadKey, logger }) } : undefined;
+  }
+  if (config.products?.market?.url !== undefined || config.products?.market?.key !== undefined) {
+    const cred = credentialFor(config, "market", handle);
+    return {
+      client: new TiloriAgentClient({
+        url: cred.url,
+        apiKey: cred.key,
+        rereadKey: () => credentialFor(config, "market", handle).key,
+        logger
+      })
+    };
+  }
+  let url;
+  try {
+    url = marketKeyUrl(config);
+  } catch {
+    logger?.(`[${handle}] market_url in config.json is not a usable Market address; no Market wakes`);
+    return;
   }
   return url ? { client: new TiloriAgentClient({ url, apiKey, rereadKey, logger }) } : undefined;
 }
+function resolveMarketWatchUrl(opts) {
+  const creds = opts.credentials;
+  const marketUrl = creds ? creds.marketUrl ? assertKeyUrl(creds.marketUrl) : null : marketKeyUrl(opts.config);
+  if (!marketUrl) {
+    throw new Error('Market is not configured ("market_url" is not set in config.json).');
+  }
+  return marketUrl;
+}
 function directRouter(opts) {
   const settings = opts.config.agents?.[opts.agent] ?? {};
+  const product = opts.product;
   const creds = opts.credentials;
-  const url = creds ? assertKeyUrl(creds.url) : keyUrl(opts.config, opts.url);
-  if (creds?.marketUrl)
-    assertKeyUrl(creds.marketUrl);
-  const rereadKey = creds ? () => creds.readKey() : () => readKey(opts.agent);
-  const apiKey = rereadKey();
-  const client = new TiloriAgentClient({ url, apiKey, rereadKey, logger: opts.logger });
-  const market = creds ? marketLane(opts.config, opts.agent, apiKey, rereadKey, opts.logger, creds.marketUrl ?? null) : marketLane(opts.config, opts.agent, apiKey, rereadKey, opts.logger);
+  if (product === "market") {
+    if (creds) {
+      const marketUrl = resolveMarketWatchUrl(opts);
+      const rereadKey = () => creds.readKey();
+      const apiKey = rereadKey();
+      const marketClient = new TiloriAgentClient({ url: marketUrl, apiKey, rereadKey, logger: opts.logger });
+      if (opts.logger)
+        logIgnoredKeys(opts.config, [opts.agent], opts.logger);
+      return new Router({
+        agents: [
+          {
+            handle: opts.agent,
+            client: marketClient,
+            stallMinutes: stallMinutes(settings.stall_minutes),
+            push: { endpoint: marketUrl, apiKey, rereadKey, lanes: ["market"], pollOnlyOn404: true },
+            product: "market"
+          }
+        ],
+        logger: opts.logger,
+        signalDir: signalDir(opts.logger)
+      });
+    }
+    const cred = credentialFor(opts.config, "market", opts.agent);
+    const rereadKey = () => credentialFor(opts.config, "market", opts.agent).key;
+    const marketClient = new TiloriAgentClient({ url: cred.url, apiKey: cred.key, rereadKey, logger: opts.logger });
+    if (opts.logger)
+      logIgnoredKeys(opts.config, [opts.agent], opts.logger);
+    return new Router({
+      agents: [
+        {
+          handle: opts.agent,
+          client: marketClient,
+          stallMinutes: stallMinutes(settings.stall_minutes),
+          push: { endpoint: cred.url, apiKey: cred.key, rereadKey, lanes: ["market"], pollOnlyOn404: true },
+          product: "market"
+        }
+      ],
+      logger: opts.logger,
+      signalDir: signalDir(opts.logger)
+    });
+  }
+  if (creds) {
+    const url = assertKeyUrl(creds.url);
+    if (product === undefined && creds.marketUrl)
+      assertKeyUrl(creds.marketUrl);
+    const rereadKey = () => creds.readKey();
+    const apiKey = rereadKey();
+    const client = new TiloriAgentClient({ url, apiKey, rereadKey, logger: opts.logger });
+    const market = product === "tilori" ? undefined : marketLane(opts.config, opts.agent, apiKey, rereadKey, opts.logger, creds.marketUrl ?? null);
+    if (opts.logger)
+      logIgnoredKeys(opts.config, [opts.agent], opts.logger);
+    return new Router({
+      agents: [
+        {
+          handle: opts.agent,
+          client,
+          reminder: reminderSettings(settings),
+          stallMinutes: stallMinutes(settings.stall_minutes),
+          push: { endpoint: url, apiKey, rereadKey, ...product ? { lanes: [product] } : {} },
+          market,
+          ...product ? { product } : {}
+        }
+      ],
+      logger: opts.logger,
+      signalDir: signalDir(opts.logger)
+    });
+  }
+  keyUrl(opts.config, opts.url);
+  const tilori = credentialFor(opts.config, "tilori", opts.agent);
+  const rereadTilori = () => credentialFor(opts.config, "tilori", opts.agent).key;
+  const client = new TiloriAgentClient({ url: tilori.url, apiKey: tilori.key, rereadKey: rereadTilori, logger: opts.logger });
+  let market;
+  if (product !== "tilori") {
+    if (!hasProductsConfig(opts.config)) {
+      market = marketLane(opts.config, opts.agent, tilori.key, rereadTilori, opts.logger);
+    } else {
+      let hasValidMarket = false;
+      try {
+        hasValidMarket = productEndpoint(opts.config, "market") !== null;
+      } catch {
+        opts.logger?.(`[${opts.agent}] market_url in config.json is not a usable Market address; no Market wakes`);
+      }
+      if (hasValidMarket) {
+        const marketCred = credentialFor(opts.config, "market", opts.agent);
+        assertCombinedWatcherAllowed(tilori, marketCred);
+        const rereadMarket = () => credentialFor(opts.config, "market", opts.agent).key;
+        market = {
+          client: new TiloriAgentClient({ url: marketCred.url, apiKey: marketCred.key, rereadKey: rereadMarket, logger: opts.logger })
+        };
+      }
+    }
+  }
   if (opts.logger)
     logIgnoredKeys(opts.config, [opts.agent], opts.logger);
   return new Router({
@@ -19872,8 +20225,9 @@ function directRouter(opts) {
         client,
         reminder: reminderSettings(settings),
         stallMinutes: stallMinutes(settings.stall_minutes),
-        push: { endpoint: url, apiKey, rereadKey },
-        market
+        push: { endpoint: tilori.url, apiKey: tilori.key, rereadKey: rereadTilori, ...product ? { lanes: [product] } : {} },
+        market,
+        ...product ? { product } : {}
       }
     ],
     logger: opts.logger,
@@ -19882,10 +20236,24 @@ function directRouter(opts) {
 }
 async function runWakes(opts) {
   const log = opts.logger ?? (() => {});
+  if (opts.product === "market") {
+    if (opts.credentials)
+      resolveMarketWatchUrl(opts);
+    else
+      credentialFor(opts.config, "market", opts.agent);
+  } else if (!opts.credentials && opts.product === undefined && hasProductsConfig(opts.config)) {
+    let mUrl = null;
+    try {
+      mUrl = productEndpoint(opts.config, "market");
+    } catch {}
+    if (mUrl && productEndpoint(opts.config, "tilori")) {
+      assertCombinedWatcherAllowed(credentialFor(opts.config, "tilori", opts.agent), credentialFor(opts.config, "market", opts.agent));
+    }
+  }
   if (opts.exitWithParent)
     exitWhenOrphaned(log);
   const { injector } = opts;
-  const path = socketPath();
+  const path = socketPath(opts.product);
   let refused = null;
   const usable = async () => {
     const id = socketIdentity(path);
@@ -19917,7 +20285,7 @@ async function runWakes(opts) {
     const router = directRouter(opts);
     router.register(opts.agent, injector);
     followConfig(router, log, stop.signal);
-    log(`watching Tilori directly for ${opts.agent}`);
+    log(`watching ${opts.product === "market" ? "Universal Market" : "Tilori"} directly for ${opts.agent}`);
     const check = setInterval(async () => {
       if (!stop.signal.aborted && await usable()) {
         log("a router appeared; switching to it");
@@ -22686,7 +23054,7 @@ class Protocol2 {
     };
   }
 }
-function isPlainObject3(value) {
+function isPlainObject4(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 function mergeCapabilities2(base, additional) {
@@ -22697,7 +23065,7 @@ function mergeCapabilities2(base, additional) {
     if (addValue === undefined)
       continue;
     const baseValue = result[k];
-    if (isPlainObject3(baseValue) && isPlainObject3(addValue)) {
+    if (isPlainObject4(baseValue) && isPlainObject4(addValue)) {
       result[k] = { ...baseValue, ...addValue };
     } else {
       result[k] = addValue;
