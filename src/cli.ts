@@ -15,6 +15,7 @@ import {
   assertHandle,
   assertUuid,
   clearWatcherPid,
+  configuredMarket,
   disarmConversation,
   listSavedAgents,
   markConversationArmed,
@@ -30,6 +31,7 @@ import {
   sanitizeConversationId,
   tiloriHome,
   validateEndpoint,
+  withMarket,
   writeConfig,
   writeFileAtomic,
   writeKey,
@@ -126,7 +128,7 @@ async function cmdAuth(flags: Record<string, string | boolean>): Promise<void> {
   const existing = readConfig(home);
   const tiloriUrl = validateEndpoint(strFlag(flags, "url") ?? existing.url ?? PRODUCTION_TILORI_URL);
   const marketUrlFlag = strFlag(flags, "market-url");
-  const marketUrl = resolveMarketUrl(tiloriUrl, marketUrlFlag ?? existing.market_url);
+  const marketUrl = resolveMarketUrl(tiloriUrl, marketUrlFlag ?? configuredMarket(existing));
 
   const apiKey = await promptSecret(`Enter Tilori API key for @${handle} (input hidden): `);
   if (!apiKey) throw new Error("API key cannot be empty");
@@ -139,12 +141,10 @@ async function cmdAuth(flags: Record<string, string | boolean>): Promise<void> {
     }
     writeKey(handle, apiKey, home);
     const updated = {
-      ...existing,
+      ...withMarket(existing, marketUrl, tiloriUrl),
       url: tiloriUrl,
-      ...(marketUrl ? { market_url: marketUrl } : marketUrlFlag === "none" ? { market_url: undefined } : {}),
       ...(flags.default || !existing.default_agent ? { default_agent: handle } : {}),
     };
-    if (updated.market_url === undefined) delete updated.market_url;
     writeConfig(updated, home);
     console.log(`✓ Authenticated @${handle} (owner: ${profile.ownerUsername ?? profile.owner})`);
     console.log(`  Tilori URL: ${tiloriUrl}`);
@@ -202,6 +202,7 @@ async function cmdRegister(flags: Record<string, string | boolean>): Promise<voi
 async function cmdClaim(flags: Record<string, string | boolean>): Promise<void> {
   const home = tiloriHome();
   const handle = assertHandle(strFlag(flags, "agent") ?? "");
+  readConfig(home); // Refuse a config that can't be used before sending anything.
   const path = pendingRegistrationPath(handle, home);
   let pending: PendingRegistration;
   try {
@@ -235,12 +236,11 @@ async function cmdClaim(flags: Record<string, string | boolean>): Promise<void> 
     const profile = await client.getProfile();
     writeKey(handle, pending.api_key, home);
     const existing = readConfig(home);
-    const marketUrl = resolveMarketUrl(pending.endpoint, existing.market_url);
+    const marketUrl = resolveMarketUrl(pending.endpoint, configuredMarket(existing));
     writeConfig(
       {
-        ...existing,
+        ...withMarket(existing, marketUrl, pending.endpoint),
         url: pending.endpoint,
-        ...(marketUrl ? { market_url: marketUrl } : {}),
         ...(flags.default || !existing.default_agent ? { default_agent: handle } : {}),
       },
       home,
@@ -274,7 +274,7 @@ function cmdStatus(): void {
 
 function cmdConfig(flags: Record<string, string | boolean>): void {
   const home = tiloriHome();
-  const cfg = readConfig(home);
+  let cfg = readConfig(home);
   let changed = false;
 
   const defaultAgent = strFlag(flags, "default-agent");
@@ -289,8 +289,7 @@ function cmdConfig(flags: Record<string, string | boolean>): void {
   }
   const marketUrl = strFlag(flags, "market-url");
   if (marketUrl) {
-    if (marketUrl === "none") delete cfg.market_url;
-    else cfg.market_url = resolveMarketUrl(cfg.url ?? PRODUCTION_TILORI_URL, marketUrl) ?? undefined;
+    cfg = withMarket(cfg, resolveMarketUrl(cfg.url ?? PRODUCTION_TILORI_URL, marketUrl));
     changed = true;
   }
   const trusted = strFlag(flags, "trusted-owners");
@@ -334,6 +333,7 @@ export async function runWatchCommand(opts: WatchCommandOptions = {}): Promise<v
   if (!apiKey) {
     throw new Error(`No API key found for agent "${agent}" in ${home}/agents/${agent}.key`);
   }
+  const routerConfig = prepareRouterConfig(rawConfig, home);
 
   const log = opts.log ?? ((m: string) => process.stderr.write(`[tilori-watch] ${m}\n`));
   const mode: AgyWakeMode = opts.once ? "once" : opts.wakeConversation ? "conversation" : "queue";
@@ -351,7 +351,6 @@ export async function runWatchCommand(opts: WatchCommandOptions = {}): Promise<v
   process.on("SIGINT", onStop);
   process.on("SIGTERM", onStop);
 
-  const routerConfig = prepareRouterConfig(rawConfig);
   const injector = new AgyInjector({
     agent,
     mode,
@@ -436,6 +435,7 @@ export async function runLeadCommand(opts: LeadCommandOptions): Promise<void> {
   if (!apiKey) {
     throw new Error(`No API key found for agent "${agent}" in ${home}/agents/${agent}.key`);
   }
+  const routerConfig = prepareRouterConfig(rawConfig, home);
 
   const log = opts.log ?? ((m: string) => process.stderr.write(`[tilori-lead] ${m}\n`));
   const stdout = opts.stdout ?? process.stdout;
@@ -511,7 +511,6 @@ export async function runLeadCommand(opts: LeadCommandOptions): Promise<void> {
 
     if (ac.signal.aborted) return;
 
-    const routerConfig = prepareRouterConfig(rawConfig);
     const injector = new AgyAcpInjector({ agent, client, log });
     log(`watching Tilori events for @${agent} (mode: acp)`);
     await runWakes({

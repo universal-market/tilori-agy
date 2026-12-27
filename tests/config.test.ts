@@ -64,6 +64,8 @@ describe("config & key storage", () => {
   test("resolves session defaults from config", () => {
     const home = makeHome();
     writeConfig({ default_agent: "wren" }, home);
+    expect(resolveSession(home)).toMatchObject({ agent: "wren", tiloriUrl: null, marketUrl: null });
+    writeConfig({ default_agent: "wren", url: PRODUCTION_TILORI_URL }, home);
     const session = resolveSession(home);
     expect(session.agent).toBe("wren");
     expect(session.tiloriUrl).toBe(PRODUCTION_TILORI_URL);

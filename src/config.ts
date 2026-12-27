@@ -21,6 +21,9 @@ export interface AgentSettings {
 export interface TiloriConfig {
   url?: string;
   market_url?: string;
+  /** False after `--market-url none`. Kept apart from market_url, which tilori-agent and
+   * the other plugins read as an address. */
+  agy_market?: boolean;
   default_agent?: string;
   trusted_owners?: string[];
   trust_server?: boolean;
@@ -31,7 +34,8 @@ export interface TiloriConfig {
 export interface ResolvedSession {
   home: string;
   agent: string | null;
-  tiloriUrl: string;
+  /** Null when no server is named; a saved key is then never sent anywhere. */
+  tiloriUrl: string | null;
   marketUrl: string | null;
   config: TiloriConfig;
 }
@@ -137,6 +141,20 @@ export function resolveMarketUrl(tiloriUrl: string, configuredMarketUrl?: string
   return `${parsed.origin}/mcp/v1`;
 }
 
+/** The configured Market address, or "none" when it was turned off. */
+export function configuredMarket(config: TiloriConfig): string | undefined {
+  if (config.agy_market === false) return "none";
+  return typeof config.market_url === "string" ? config.market_url : undefined;
+}
+
+/** Saves a resolved Market address, or that Market is off here. Turning it off keeps
+ * market_url for other plugins, unless it belonged to a different Tilori server. */
+export function withMarket(config: TiloriConfig, marketUrl: string | null, tiloriUrl = config.url): TiloriConfig {
+  const { market_url: saved, agy_market: _off, ...rest } = config;
+  if (marketUrl) return { ...rest, market_url: marketUrl };
+  return { ...rest, ...(saved && tiloriUrl === config.url ? { market_url: saved } : {}), agy_market: false };
+}
+
 export function redactSecret(text: string, secret?: string): string {
   if (!secret) return text;
   return text.split(secret).join("[REDACTED]");
@@ -213,6 +231,21 @@ export function writeLeadSession(agent: string, sessionId: string, home = tilori
   writeFileAtomic(leadSessionPath(agent, home), `${sessionId}\n`, 0o600);
 }
 
+/** tilori-agent can give each product its own server and key. This plugin knows only
+ * one server pair and one key, so it stops rather than use the wrong ones. */
+function refuseProducts(config: TiloriConfig, path: string): void {
+  const { products } = config;
+  if (products === undefined) return;
+  if (products && typeof products === "object" && !Array.isArray(products) && Object.keys(products).length === 0) return;
+  throw new Error(
+    `This plugin doesn't support separate settings per product ("products" in ${path}). Point TILORI_HOME at a folder set up without them`,
+  );
+}
+
+export function noServerMessage(home = tiloriHome()): string {
+  return `No Tilori server is set: "url" is missing in ${configPath(home)}. Run \`auth\` again with \`--url <tilori-mcp-url>\``;
+}
+
 export function readConfig(home = tiloriHome()): TiloriConfig {
   const path = configPath(home);
   let fd: number;
@@ -235,18 +268,19 @@ export function readConfig(home = tiloriHome()): TiloriConfig {
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       throw new Error(`Config must be a JSON object: ${path}`);
     }
+    refuseProducts(parsed as TiloriConfig, path);
     return parsed as TiloriConfig;
   } finally {
     closeSync(fd);
   }
 }
 
-/** The config tilori-agent's runner takes, with the default server filled in. */
-export function prepareRouterConfig(config: TiloriConfig): RouterTiloriConfig {
-  return {
-    ...(config as RouterTiloriConfig),
-    url: typeof config.url === "string" && config.url.trim() ? config.url : PRODUCTION_TILORI_URL,
-  };
+/** The config tilori-agent's runner takes. Refuses one that names no server. */
+export function prepareRouterConfig(config: TiloriConfig, home = tiloriHome()): RouterTiloriConfig {
+  if (typeof config.url !== "string" || !config.url.trim()) throw new Error(noServerMessage(home));
+  if (configuredMarket(config) !== "none") return config as RouterTiloriConfig;
+  const { market_url: _off, ...rest } = config;
+  return rest as RouterTiloriConfig;
 }
 
 export function writeConfig(config: TiloriConfig, home = tiloriHome()): void {
@@ -309,10 +343,11 @@ export function resolveSession(home = tiloriHome()): ResolvedSession {
   const rawAgent = process.env.TILORI_AGENT || (typeof config.default_agent === "string" ? config.default_agent : "");
   const agent = isValidHandle(rawAgent) ? rawAgent : null;
 
-  const rawTiloriUrl = process.env.TILORI_MCP_URL || (typeof config.url === "string" ? config.url : PRODUCTION_TILORI_URL);
+  const rawTiloriUrl = process.env.TILORI_MCP_URL || (typeof config.url === "string" ? config.url.trim() : "");
+  if (!rawTiloriUrl) return { home, agent, tiloriUrl: null, marketUrl: null, config };
   const tiloriUrl = validateEndpoint(rawTiloriUrl);
 
-  const rawMarketUrl = process.env.TILORI_MARKET_URL ?? (typeof config.market_url === "string" ? config.market_url : undefined);
+  const rawMarketUrl = process.env.TILORI_MARKET_URL || configuredMarket(config);
   const marketUrl = resolveMarketUrl(tiloriUrl, rawMarketUrl);
 
   return { home, agent, tiloriUrl, marketUrl, config };

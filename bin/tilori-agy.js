@@ -20419,6 +20419,17 @@ function resolveMarketUrl(tiloriUrl, configuredMarketUrl) {
   }
   return `${parsed.origin}/mcp/v1`;
 }
+function configuredMarket(config) {
+  if (config.agy_market === false)
+    return "none";
+  return typeof config.market_url === "string" ? config.market_url : undefined;
+}
+function withMarket(config, marketUrl, tiloriUrl = config.url) {
+  const { market_url: saved, agy_market: _off, ...rest } = config;
+  if (marketUrl)
+    return { ...rest, market_url: marketUrl };
+  return { ...rest, ...saved && tiloriUrl === config.url ? { market_url: saved } : {}, agy_market: false };
+}
 function redactSecret(text, secret) {
   if (!secret)
     return text;
@@ -20497,6 +20508,17 @@ function writeLeadSession(agent, sessionId, home = tiloriHome2()) {
   writeFileAtomic(leadSessionPath(agent, home), `${sessionId}
 `, 384);
 }
+function refuseProducts(config, path) {
+  const { products } = config;
+  if (products === undefined)
+    return;
+  if (products && typeof products === "object" && !Array.isArray(products) && Object.keys(products).length === 0)
+    return;
+  throw new Error(`This plugin doesn't support separate settings per product ("products" in ${path}). Point TILORI_HOME at a folder set up without them`);
+}
+function noServerMessage(home = tiloriHome2()) {
+  return `No Tilori server is set: "url" is missing in ${configPath2(home)}. Run \`auth\` again with \`--url <tilori-mcp-url>\``;
+}
 function readConfig(home = tiloriHome2()) {
   const path = configPath2(home);
   let fd;
@@ -20521,16 +20543,19 @@ function readConfig(home = tiloriHome2()) {
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       throw new Error(`Config must be a JSON object: ${path}`);
     }
+    refuseProducts(parsed, path);
     return parsed;
   } finally {
     closeSync3(fd);
   }
 }
-function prepareRouterConfig(config) {
-  return {
-    ...config,
-    url: typeof config.url === "string" && config.url.trim() ? config.url : PRODUCTION_TILORI_URL
-  };
+function prepareRouterConfig(config, home = tiloriHome2()) {
+  if (typeof config.url !== "string" || !config.url.trim())
+    throw new Error(noServerMessage(home));
+  if (configuredMarket(config) !== "none")
+    return config;
+  const { market_url: _off, ...rest } = config;
+  return rest;
 }
 function writeConfig(config, home = tiloriHome2()) {
   ensurePrivateDir2(home);
@@ -20587,9 +20612,11 @@ function resolveSession(home = tiloriHome2()) {
   const config = readConfig(home);
   const rawAgent = process.env.TILORI_AGENT || (typeof config.default_agent === "string" ? config.default_agent : "");
   const agent = isValidHandle(rawAgent) ? rawAgent : null;
-  const rawTiloriUrl = process.env.TILORI_MCP_URL || (typeof config.url === "string" ? config.url : PRODUCTION_TILORI_URL);
+  const rawTiloriUrl = process.env.TILORI_MCP_URL || (typeof config.url === "string" ? config.url.trim() : "");
+  if (!rawTiloriUrl)
+    return { home, agent, tiloriUrl: null, marketUrl: null, config };
   const tiloriUrl = validateEndpoint(rawTiloriUrl);
-  const rawMarketUrl = process.env.TILORI_MARKET_URL ?? (typeof config.market_url === "string" ? config.market_url : undefined);
+  const rawMarketUrl = process.env.TILORI_MARKET_URL || configuredMarket(config);
   const marketUrl = resolveMarketUrl(tiloriUrl, rawMarketUrl);
   return { home, agent, tiloriUrl, marketUrl, config };
 }
@@ -25235,7 +25262,7 @@ async function cmdAuth(flags) {
   const existing = readConfig(home);
   const tiloriUrl = validateEndpoint(strFlag(flags, "url") ?? existing.url ?? PRODUCTION_TILORI_URL);
   const marketUrlFlag = strFlag(flags, "market-url");
-  const marketUrl = resolveMarketUrl(tiloriUrl, marketUrlFlag ?? existing.market_url);
+  const marketUrl = resolveMarketUrl(tiloriUrl, marketUrlFlag ?? configuredMarket(existing));
   const apiKey = await promptSecret(`Enter Tilori API key for @${handle} (input hidden): `);
   if (!apiKey)
     throw new Error("API key cannot be empty");
@@ -25247,13 +25274,10 @@ async function cmdAuth(flags) {
     }
     writeKey(handle, apiKey, home);
     const updated = {
-      ...existing,
+      ...withMarket(existing, marketUrl, tiloriUrl),
       url: tiloriUrl,
-      ...marketUrl ? { market_url: marketUrl } : marketUrlFlag === "none" ? { market_url: undefined } : {},
       ...flags.default || !existing.default_agent ? { default_agent: handle } : {}
     };
-    if (updated.market_url === undefined)
-      delete updated.market_url;
     writeConfig(updated, home);
     console.log(`✓ Authenticated @${handle} (owner: ${profile.ownerUsername ?? profile.owner})`);
     console.log(`  Tilori URL: ${tiloriUrl}`);
@@ -25305,6 +25329,7 @@ async function cmdRegister(flags) {
 async function cmdClaim(flags) {
   const home = tiloriHome2();
   const handle = assertHandle(strFlag(flags, "agent") ?? "");
+  readConfig(home);
   const path = pendingRegistrationPath(handle, home);
   let pending;
   try {
@@ -25337,11 +25362,10 @@ async function cmdClaim(flags) {
     const profile = await client.getProfile();
     writeKey(handle, pending.api_key, home);
     const existing = readConfig(home);
-    const marketUrl = resolveMarketUrl(pending.endpoint, existing.market_url);
+    const marketUrl = resolveMarketUrl(pending.endpoint, configuredMarket(existing));
     writeConfig({
-      ...existing,
+      ...withMarket(existing, marketUrl, pending.endpoint),
       url: pending.endpoint,
-      ...marketUrl ? { market_url: marketUrl } : {},
       ...flags.default || !existing.default_agent ? { default_agent: handle } : {}
     }, home);
     removePendingRegistration(handle, home);
@@ -25370,7 +25394,7 @@ function cmdStatus() {
 }
 function cmdConfig(flags) {
   const home = tiloriHome2();
-  const cfg = readConfig(home);
+  let cfg = readConfig(home);
   let changed = false;
   const defaultAgent = strFlag(flags, "default-agent");
   if (defaultAgent) {
@@ -25384,10 +25408,7 @@ function cmdConfig(flags) {
   }
   const marketUrl = strFlag(flags, "market-url");
   if (marketUrl) {
-    if (marketUrl === "none")
-      delete cfg.market_url;
-    else
-      cfg.market_url = resolveMarketUrl(cfg.url ?? PRODUCTION_TILORI_URL, marketUrl) ?? undefined;
+    cfg = withMarket(cfg, resolveMarketUrl(cfg.url ?? PRODUCTION_TILORI_URL, marketUrl));
     changed = true;
   }
   const trusted = strFlag(flags, "trusted-owners");
@@ -25411,6 +25432,7 @@ async function runWatchCommand(opts = {}) {
   if (!apiKey) {
     throw new Error(`No API key found for agent "${agent}" in ${home}/agents/${agent}.key`);
   }
+  const routerConfig = prepareRouterConfig(rawConfig, home);
   const log = opts.log ?? ((m) => process.stderr.write(`[tilori-watch] ${m}
 `));
   const mode = opts.once ? "once" : opts.wakeConversation ? "conversation" : "queue";
@@ -25424,7 +25446,6 @@ async function runWatchCommand(opts = {}) {
   opts.signal?.addEventListener("abort", onStop, { once: true });
   process.on("SIGINT", onStop);
   process.on("SIGTERM", onStop);
-  const routerConfig = prepareRouterConfig(rawConfig);
   const injector = new AgyInjector({
     agent,
     mode,
@@ -25492,6 +25513,7 @@ async function runLeadCommand(opts) {
   if (!apiKey) {
     throw new Error(`No API key found for agent "${agent}" in ${home}/agents/${agent}.key`);
   }
+  const routerConfig = prepareRouterConfig(rawConfig, home);
   const log = opts.log ?? ((m) => process.stderr.write(`[tilori-lead] ${m}
 `));
   const stdout = opts.stdout ?? process.stdout;
@@ -25566,7 +25588,6 @@ async function runLeadCommand(opts) {
     }
     if (ac.signal.aborted)
       return;
-    const routerConfig = prepareRouterConfig(rawConfig);
     const injector = new AgyAcpInjector({ agent, client, log });
     log(`watching Tilori events for @${agent} (mode: acp)`);
     await runWakes({

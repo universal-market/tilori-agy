@@ -8,6 +8,7 @@ import {
   listSavedAgents,
   readArmedAgent,
   readKey,
+  noServerMessage,
   resolveSession,
   sanitizeConversationId,
   tiloriHome,
@@ -43,6 +44,8 @@ export function handleSessionStart(home = tiloriHome()): Record<string, unknown>
       };
     }
 
+    if (!session.tiloriUrl) throw new Error(noServerMessage(home));
+
     const trusted = Array.isArray(session.config.trusted_owners)
       ? session.config.trusted_owners.filter((x): x is string => typeof x === "string" && x.length > 0)
       : [];
@@ -70,7 +73,7 @@ export function handleSessionStart(home = tiloriHome()): Record<string, unknown>
       injectSteps: [
         {
           systemMessage: {
-            systemMessage: `Tilori plugin config warning: ${detail}. Check ~/.config/tilori/config.json permissions and syntax.`,
+            systemMessage: `Tilori plugin config warning: ${detail}. Check config.json in your Tilori folder.`,
           },
         },
       ],
@@ -106,7 +109,8 @@ export function handleStop(input: HookInput, home = tiloriHome()): Record<string
     const convId = sanitizeConversationId(input.conversationId);
     if (convId) {
       const armedAgent = readArmedAgent(convId, home);
-      if (armedAgent && !isWatcherAlive(convId, home)) {
+      // watch needs "url" in the config, so don't ask for one that can't start.
+      if (armedAgent && session.config.url && !isWatcherAlive(convId, home)) {
         const pluginRoot = process.env.PLUGIN_ROOT || dirname(dirname(fileURLToPath(import.meta.url)));
         const cmd = `sh "${join(pluginRoot, "bin", "run.sh")}" cli watch --once --agent ${armedAgent}`;
         return {

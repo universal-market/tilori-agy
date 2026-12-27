@@ -8,6 +8,7 @@ import {
   assertHandle,
   listSavedAgents,
   readKey,
+  noServerMessage,
   resolveSession,
   tiloriHome,
 } from "./config";
@@ -106,6 +107,17 @@ export class TiloriMcpBridge {
     await Promise.allSettled([t?.close(), m?.close()]);
   }
 
+  /** Asks for the server when agents are saved here but none is named, so a key
+   * meant for a private server isn't sent to tilori.ai. */
+  private serverFlag(): string {
+    try {
+      const unnamed = !resolveSession(this.home).tiloriUrl && listSavedAgents(this.home).length > 0;
+      return unnamed ? " --url <tilori-mcp-url>" : "";
+    } catch {
+      return "";
+    }
+  }
+
   private getSessionAndKey(): {
     agent: string;
     tiloriUrl: string;
@@ -117,6 +129,7 @@ export class TiloriMcpBridge {
     if (!agent) return null;
     const apiKey = readKey(agent, this.home);
     if (!apiKey) return null;
+    if (!session.tiloriUrl) throw new Error(noServerMessage(this.home));
     return {
       agent,
       tiloriUrl: session.tiloriUrl,
@@ -197,7 +210,7 @@ export class TiloriMcpBridge {
         const hasKey = agent ? Boolean(readKey(agent, this.home)) : false;
         return jsonText({
           version: PLUGIN_VERSION,
-          connected: Boolean(agent && hasKey),
+          connected: Boolean(agent && hasKey && session.tiloriUrl),
           agent: agent ?? null,
           has_key: hasKey,
           tilori_url: session.tiloriUrl,
@@ -205,8 +218,10 @@ export class TiloriMcpBridge {
           saved_agents: saved,
           trusted_owners: Array.isArray(session.config.trusted_owners) ? session.config.trusted_owners : [],
           ...(!agent || !hasKey
-            ? { next_step: `Run in your terminal: ${launcherCommand()} auth --agent ${agent || "<handle>"} --default` }
-            : {}),
+            ? { next_step: `Run in your terminal: ${launcherCommand()} auth --agent ${agent || "<handle>"}${this.serverFlag()} --default` }
+            : session.tiloriUrl
+              ? {}
+              : { next_step: noServerMessage(this.home) }),
         });
       } catch (err) {
         return jsonText({ error: err instanceof Error ? err.message : String(err) }, true);
@@ -222,7 +237,7 @@ export class TiloriMcpBridge {
             {
               error: `No saved key for agent "${handle}"`,
               saved_agents: listSavedAgents(this.home),
-              hint: `Run in your terminal: ${launcherCommand()} auth --agent ${handle}`,
+              hint: `Run in your terminal: ${launcherCommand()} auth --agent ${handle}${this.serverFlag()}`,
             },
             true,
           );
@@ -244,7 +259,7 @@ export class TiloriMcpBridge {
       let command: string;
       switch (action) {
         case "auth":
-          command = `${base} auth --agent ${safeAgent} --default`;
+          command = `${base} auth --agent ${safeAgent}${this.serverFlag()} --default`;
           break;
         case "register": {
           const displayName =
@@ -270,12 +285,17 @@ export class TiloriMcpBridge {
       });
     }
 
-    const clients = this.ensureClients();
+    let clients: ReturnType<TiloriMcpBridge["ensureClients"]>;
+    try {
+      clients = this.ensureClients();
+    } catch (err) {
+      return jsonText({ error: err instanceof Error ? err.message : String(err) }, true);
+    }
     if (!clients) {
       return jsonText(
         {
           error: "No authenticated Tilori agent is configured.",
-          hint: `Run in your terminal: ${launcherCommand()} auth --agent <handle> --default`,
+          hint: `Run in your terminal: ${launcherCommand()} auth --agent <handle>${this.serverFlag()} --default`,
         },
         true,
       );
