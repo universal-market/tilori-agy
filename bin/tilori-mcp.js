@@ -15532,7 +15532,7 @@ function resolveSession(home = tiloriHome()) {
   if (!rawTiloriUrl)
     return { home, agent, tiloriUrl: null, marketUrl: null, config };
   const tiloriUrl = validateEndpoint(rawTiloriUrl);
-  const rawMarketUrl = process.env.TILORI_MARKET_URL ?? configuredMarket(config);
+  const rawMarketUrl = process.env.TILORI_MARKET_URL || configuredMarket(config);
   const marketUrl = resolveMarketUrl(tiloriUrl, rawMarketUrl);
   return { home, agent, tiloriUrl, marketUrl, config };
 }

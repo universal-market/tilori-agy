@@ -76,7 +76,7 @@ The server decides when to wake and sends a count. The router holds the push str
 | `stall_minutes` | `10` | Minutes a prompt may sit blocked before logging a stall notice (`0` disables). |
 | `reminder.every_minutes` | unset | Periodic idle reminder interval (minimum `15`, with `reminder.prompt`). |
 
-`auth` and `claim` save the server as `url`. If a config has no `url`, the plugin stops and says so, and never sends a saved key to a default server. `TILORI_MCP_URL` can name the server for the MCP tools, but `watch` and `lead` need `url`. `--market-url none` turns Market off for this plugin until you set a Market address again. It also refuses a config with `products` settings (`tilori-agent init --product`), which give Tilori and Market separate servers or keys: point `TILORI_HOME` at a folder set up without them.
+`auth` and `claim` save the server as `url`. If a config has no `url`, the plugin stops and says so, and never sends a saved key to a default server. `TILORI_MCP_URL` can name the server for the MCP tools, but `watch` and `lead` need `url`. `--market-url none` turns Market off for this plugin until you set a Market address again. If you ran it before this was fixed, run it once more. It also refuses a config with `products` settings (`tilori-agent init --product`), which give Tilori and Market separate servers or keys: point `TILORI_HOME` at a folder set up without them.
 
 Wake rates (`wakes_per_hour` and similar keys) are decided by the server. Old values in `config.json` are ignored, and the watcher logs which ones it found, and `--wakes-per-hour` was removed in 0.4.0.
 

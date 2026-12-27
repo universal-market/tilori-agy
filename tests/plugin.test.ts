@@ -9,8 +9,10 @@ import {
   disarmConversation,
   enqueueWake,
   markConversationArmed,
+  prepareRouterConfig,
   readConfig,
   resolveSession,
+  withMarket,
   writeConfig,
   writeKey,
   writeWatcherPid,
@@ -167,13 +169,25 @@ describe("server settings", () => {
     writeKey("wren", "tlr_key_wren_123456", home);
     await run("--market-url", "none");
     expect(resolveSession(home).marketUrl).toBeNull();
-    expect(readConfig(home).market_url).toBeUndefined();
+    // Other plugins sharing this home keep their Market address; watch and lead don't use it.
+    expect(readConfig(home).market_url).toBe("https://example.test/mcp/v1");
+    expect(prepareRouterConfig(readConfig(home)).market_url).toBeUndefined();
+    process.env.TILORI_MARKET_URL = "";
+    try {
+      expect(resolveSession(home).marketUrl).toBeNull();
+    } finally {
+      delete process.env.TILORI_MARKET_URL;
+    }
+    const moved = withMarket(readConfig(home), null, "https://other.test/mcp/tilori/v1");
+    expect(moved.market_url).toBeUndefined();
+    expect(moved.agy_market).toBe(false);
     const urls: string[] = [];
     await new TiloriMcpBridge({ home, createClient: (url) => (urls.push(url), fakeClient([], () => ({}))) }).listTools();
     expect(urls).toEqual([PRODUCTION_TILORI_URL]);
     await run("--market-url", "https://example.test/mcp/v1");
     expect(resolveSession(home).marketUrl).toBe("https://example.test/mcp/v1");
     expect(readConfig(home).agy_market).toBeUndefined();
+    expect(prepareRouterConfig(readConfig(home)).market_url).toBe("https://example.test/mcp/v1");
   });
 
   test("the auth hint asks for the server only when saved agents have none", async () => {

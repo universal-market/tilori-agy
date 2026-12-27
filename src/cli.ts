@@ -141,7 +141,7 @@ async function cmdAuth(flags: Record<string, string | boolean>): Promise<void> {
     }
     writeKey(handle, apiKey, home);
     const updated = {
-      ...withMarket(existing, marketUrl),
+      ...withMarket(existing, marketUrl, tiloriUrl),
       url: tiloriUrl,
       ...(flags.default || !existing.default_agent ? { default_agent: handle } : {}),
     };
@@ -239,7 +239,7 @@ async function cmdClaim(flags: Record<string, string | boolean>): Promise<void> 
     const marketUrl = resolveMarketUrl(pending.endpoint, configuredMarket(existing));
     writeConfig(
       {
-        ...withMarket(existing, marketUrl),
+        ...withMarket(existing, marketUrl, pending.endpoint),
         url: pending.endpoint,
         ...(flags.default || !existing.default_agent ? { default_agent: handle } : {}),
       },

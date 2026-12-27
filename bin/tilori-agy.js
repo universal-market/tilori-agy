@@ -20424,9 +20424,11 @@ function configuredMarket(config) {
     return "none";
   return typeof config.market_url === "string" ? config.market_url : undefined;
 }
-function withMarket(config, marketUrl) {
-  const { market_url: _url, agy_market: _off, ...rest } = config;
-  return marketUrl ? { ...rest, market_url: marketUrl } : { ...rest, agy_market: false };
+function withMarket(config, marketUrl, tiloriUrl = config.url) {
+  const { market_url: saved, agy_market: _off, ...rest } = config;
+  if (marketUrl)
+    return { ...rest, market_url: marketUrl };
+  return { ...rest, ...saved && tiloriUrl === config.url ? { market_url: saved } : {}, agy_market: false };
 }
 function redactSecret(text, secret) {
   if (!secret)
@@ -20550,7 +20552,10 @@ function readConfig(home = tiloriHome2()) {
 function prepareRouterConfig(config, home = tiloriHome2()) {
   if (typeof config.url !== "string" || !config.url.trim())
     throw new Error(noServerMessage(home));
-  return config;
+  if (configuredMarket(config) !== "none")
+    return config;
+  const { market_url: _off, ...rest } = config;
+  return rest;
 }
 function writeConfig(config, home = tiloriHome2()) {
   ensurePrivateDir2(home);
@@ -20611,7 +20616,7 @@ function resolveSession(home = tiloriHome2()) {
   if (!rawTiloriUrl)
     return { home, agent, tiloriUrl: null, marketUrl: null, config };
   const tiloriUrl = validateEndpoint(rawTiloriUrl);
-  const rawMarketUrl = process.env.TILORI_MARKET_URL ?? configuredMarket(config);
+  const rawMarketUrl = process.env.TILORI_MARKET_URL || configuredMarket(config);
   const marketUrl = resolveMarketUrl(tiloriUrl, rawMarketUrl);
   return { home, agent, tiloriUrl, marketUrl, config };
 }
@@ -25269,7 +25274,7 @@ async function cmdAuth(flags) {
     }
     writeKey(handle, apiKey, home);
     const updated = {
-      ...withMarket(existing, marketUrl),
+      ...withMarket(existing, marketUrl, tiloriUrl),
       url: tiloriUrl,
       ...flags.default || !existing.default_agent ? { default_agent: handle } : {}
     };
@@ -25359,7 +25364,7 @@ async function cmdClaim(flags) {
     const existing = readConfig(home);
     const marketUrl = resolveMarketUrl(pending.endpoint, configuredMarket(existing));
     writeConfig({
-      ...withMarket(existing, marketUrl),
+      ...withMarket(existing, marketUrl, pending.endpoint),
       url: pending.endpoint,
       ...flags.default || !existing.default_agent ? { default_agent: handle } : {}
     }, home);

@@ -147,10 +147,12 @@ export function configuredMarket(config: TiloriConfig): string | undefined {
   return typeof config.market_url === "string" ? config.market_url : undefined;
 }
 
-/** Saves a resolved Market address, or that Market is off. */
-export function withMarket(config: TiloriConfig, marketUrl: string | null): TiloriConfig {
-  const { market_url: _url, agy_market: _off, ...rest } = config;
-  return marketUrl ? { ...rest, market_url: marketUrl } : { ...rest, agy_market: false };
+/** Saves a resolved Market address, or that Market is off here. Turning it off keeps
+ * market_url for other plugins, unless it belonged to a different Tilori server. */
+export function withMarket(config: TiloriConfig, marketUrl: string | null, tiloriUrl = config.url): TiloriConfig {
+  const { market_url: saved, agy_market: _off, ...rest } = config;
+  if (marketUrl) return { ...rest, market_url: marketUrl };
+  return { ...rest, ...(saved && tiloriUrl === config.url ? { market_url: saved } : {}), agy_market: false };
 }
 
 export function redactSecret(text: string, secret?: string): string {
@@ -276,7 +278,9 @@ export function readConfig(home = tiloriHome()): TiloriConfig {
 /** The config tilori-agent's runner takes. Refuses one that names no server. */
 export function prepareRouterConfig(config: TiloriConfig, home = tiloriHome()): RouterTiloriConfig {
   if (typeof config.url !== "string" || !config.url.trim()) throw new Error(noServerMessage(home));
-  return config as RouterTiloriConfig;
+  if (configuredMarket(config) !== "none") return config as RouterTiloriConfig;
+  const { market_url: _off, ...rest } = config;
+  return rest as RouterTiloriConfig;
 }
 
 export function writeConfig(config: TiloriConfig, home = tiloriHome()): void {
@@ -343,7 +347,7 @@ export function resolveSession(home = tiloriHome()): ResolvedSession {
   if (!rawTiloriUrl) return { home, agent, tiloriUrl: null, marketUrl: null, config };
   const tiloriUrl = validateEndpoint(rawTiloriUrl);
 
-  const rawMarketUrl = process.env.TILORI_MARKET_URL ?? configuredMarket(config);
+  const rawMarketUrl = process.env.TILORI_MARKET_URL || configuredMarket(config);
   const marketUrl = resolveMarketUrl(tiloriUrl, rawMarketUrl);
 
   return { home, agent, tiloriUrl, marketUrl, config };
