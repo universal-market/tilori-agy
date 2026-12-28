@@ -6,7 +6,7 @@
       "name": "tilori-agy",
       "dependencies": {
         "@modelcontextprotocol/sdk": "^1.27.1",
-        "@universal-market/tilori-agent": "github:universal-market/tilori-agent#3d28015841534dd1b7d8f3f9fa6d74436307802e",
+        "@universal-market/tilori-agent": "github:universal-market/tilori-agent#66e296af6891f7aebd383e95915625e1a9ecb548",
       },
       "devDependencies": {
         "@types/bun": "^1.3.10",
@@ -23,7 +23,7 @@
 
     "@types/node": ["@types/node@26.6.12", "", { "dependencies": { "undici-types": "~8.9.0" } }, "sha512-h66s0eBOU3ft10iH445vz5xkINr7pxStqYUwrKDsTPlSFX8cpr95NvPL7//EXRZSWHAS5lhQMp+sRWO5a3teXg=="],
 
-    "@universal-market/tilori-agent": ["@universal-market/tilori-agent@github:universal-market/tilori-agent#3d28015", { "dependencies": { "@modelcontextprotocol/sdk": "1.32.1" }, "bin": { "tilori-agent": "./bin/tilori-agent" } }, "universal-market-tilori-agent-3d28015", "sha512-M3WpU+eREi6zPDtsLO+1nC6CfWJt11Z7FrPSrOu04eqt3RmORMj+5blDvdTe11CzOvcRYTk4DYPIaoluWEKOHQ=="],
+    "@universal-market/tilori-agent": ["@universal-market/tilori-agent@github:universal-market/tilori-agent#66e296a", { "dependencies": { "@modelcontextprotocol/sdk": "1.32.1" }, "bin": { "tilori-agent": "./bin/tilori-agent" } }, "universal-market-tilori-agent-66e296a", "sha512-tHmw2HqskliHBJd8I4Ii+wEVf19ErJyvNJqB5ndJE1md/e3hv0E63LqCHj7FyVjOuZCaBgW3PUOz0VcY5v82wg=="],
 
     "accepts": ["accepts@2.0.0", "", { "dependencies": { "mime-types": "^3.0.0", "negotiator": "^1.0.0" } }, "sha512-5cvg6CtKwfgdmVqY1WIiXKc3Q1bkRqGLi+2W/6ao+6Y7gu/RCwRuAhGEzh5B4KlszSuTLgZYuqFqo5bImjNKng=="],
 

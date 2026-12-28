@@ -635,12 +635,12 @@ describe("ACP lead host & AgyAcpInjector", () => {
     }
   }, 15_000);
 
-  test("validates handles, cwd, UUID session, TILORI_AGY_BIN absolute path, and version 0.4.0", async () => {
-    expect(PLUGIN_VERSION).toBe("0.4.0");
+  test("validates handles, cwd, UUID session, TILORI_AGY_BIN absolute path, and version 0.4.1", async () => {
+    expect(PLUGIN_VERSION).toBe("0.4.1");
     const pkg = JSON.parse(readFileSync(resolve(import.meta.dir, "..", "package.json"), "utf8"));
     const plg = JSON.parse(readFileSync(resolve(import.meta.dir, "..", "plugin.json"), "utf8"));
-    expect(pkg.version).toBe("0.4.0");
-    expect(plg.version).toBe("0.4.0");
+    expect(pkg.version).toBe("0.4.1");
+    expect(plg.version).toBe("0.4.1");
     expect(() => resolveAgyBin("relative/agy")).toThrow(/absolute path/);
     expect(() => resolveAgyBin("")).toThrow(/absolute path/);
     expect(resolveAgyBin("/usr/local/bin/agy")).toBe("/usr/local/bin/agy");
