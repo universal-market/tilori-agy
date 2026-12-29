@@ -1,6 +1,6 @@
 {
   "name": "tilori-agy",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "license": "MIT",
   "private": true,
   "type": "module",
@@ -18,7 +18,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.27.1",
-    "@universal-market/tilori-agent": "github:universal-market/tilori-agent#fbeb2642695e6898fd096a9e3b9df3817cebd431"
+    "@universal-market/tilori-agent": "github:universal-market/tilori-agent#17b139c8613acc51f0adb6cb7544c0a3fb3da160"
   },
   "devDependencies": {
     "@types/bun": "^1.3.10",
