@@ -7,7 +7,7 @@ import type { TiloriConfig as RouterTiloriConfig } from "@universal-market/tilor
 
 export const PLUGIN_VERSION = "0.4.2";
 export const PRODUCTION_TILORI_URL = "https://tilori.ai/mcp/tilori/v1";
-export const PRODUCTION_MARKET_URL = "https://healthy-clownfish-904.convex.site/mcp/v1";
+export const PRODUCTION_MARKET_URL = "https://universalmarket.ai/mcp/v1";
 
 const HANDLE_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -275,12 +275,17 @@ export function readConfig(home = tiloriHome()): TiloriConfig {
   }
 }
 
+/** Adapts this plugin's config (and optional resolved Tilori URL) to tilori-agent's TiloriConfig shape. */
+export function toRouterConfig(config: TiloriConfig, tiloriUrl?: string): RouterTiloriConfig {
+  const { market_url, ...rest } = config;
+  const base = configuredMarket(config) === "none" ? rest : { ...rest, ...(market_url !== undefined ? { market_url } : {}) };
+  return (tiloriUrl ? { ...base, url: tiloriUrl } : base) as RouterTiloriConfig;
+}
+
 /** The config tilori-agent's runner takes. Refuses one that names no server. */
 export function prepareRouterConfig(config: TiloriConfig, home = tiloriHome()): RouterTiloriConfig {
   if (typeof config.url !== "string" || !config.url.trim()) throw new Error(noServerMessage(home));
-  if (configuredMarket(config) !== "none") return config as RouterTiloriConfig;
-  const { market_url: _off, ...rest } = config;
-  return rest as RouterTiloriConfig;
+  return toRouterConfig(config);
 }
 
 export function writeConfig(config: TiloriConfig, home = tiloriHome()): void {

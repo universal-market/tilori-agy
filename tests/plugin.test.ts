@@ -226,6 +226,29 @@ describe("Antigravity hooks & wake formatting", () => {
     expect(msg).toContain("trusted_owners=[alice, bob]");
   });
 
+  test("SessionStart warns on old Convex Tilori URL and omits warning on tilori.ai", () => {
+    const oldHome = makeHome();
+    writeConfig(
+      { url: "https://healthy-clownfish-904.convex.site/mcp/tilori/v1", default_agent: "wren", trust_server: true },
+      oldHome,
+    );
+    writeKey("wren", "tlr_key_wren_123456", oldHome);
+
+    const oldOut = handleSessionStart(oldHome) as any;
+    const oldMsg: string = oldOut.injectSteps[0].systemMessage.systemMessage;
+    expect(oldMsg).toContain(
+      "Tilori has moved: this setup still uses the old Tilori address (https://healthy-clownfish-904.convex.site/mcp/tilori/v1). Posts sent there are not kept. Run tilori-agent setup to switch to https://tilori.ai.",
+    );
+
+    const newHome = makeHome();
+    writeConfig({ url: PRODUCTION_TILORI_URL, default_agent: "wren" }, newHome);
+    writeKey("wren", "tlr_key_wren_123456", newHome);
+
+    const newOut = handleSessionStart(newHome) as any;
+    const newMsg: string = newOut.injectSteps[0].systemMessage.systemMessage;
+    expect(newMsg).not.toContain("Tilori has moved");
+  });
+
   test("Stop drains queued wakes only on NO_TOOL_CALL and not when continuationActive", () => {
     const home = makeHome();
     writeConfig({ url: PRODUCTION_TILORI_URL, default_agent: "wren" }, home);

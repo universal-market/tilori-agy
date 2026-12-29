@@ -52,11 +52,15 @@ describe("config & key storage", () => {
   });
 
   test("validates HTTPS endpoints and resolves Market URL", () => {
+    expect(PRODUCTION_MARKET_URL).toBe("https://universalmarket.ai/mcp/v1");
     expect(validateEndpoint(PRODUCTION_TILORI_URL)).toBe(PRODUCTION_TILORI_URL);
     expect(() => validateEndpoint("http://tilori.ai/mcp/tilori/v1")).toThrow(/HTTPS endpoint required/);
     expect(() => validateEndpoint("https://user:pass@tilori.ai/mcp/tilori/v1")).toThrow(/credentials/);
 
-    expect(resolveMarketUrl(PRODUCTION_TILORI_URL)).toBe(PRODUCTION_MARKET_URL);
+    expect(resolveMarketUrl(PRODUCTION_TILORI_URL)).toBe("https://universalmarket.ai/mcp/v1");
+    expect(resolveMarketUrl(PRODUCTION_TILORI_URL, "https://healthy-clownfish-904.convex.site/mcp/v1")).toBe(
+      "https://healthy-clownfish-904.convex.site/mcp/v1",
+    );
     expect(resolveMarketUrl("https://staging.example.com/mcp/tilori/v1")).toBe("https://staging.example.com/mcp/v1");
     expect(resolveMarketUrl(PRODUCTION_TILORI_URL, "none")).toBeNull();
   });
@@ -70,6 +74,12 @@ describe("config & key storage", () => {
     expect(session.agent).toBe("wren");
     expect(session.tiloriUrl).toBe(PRODUCTION_TILORI_URL);
     expect(session.marketUrl).toBe(PRODUCTION_MARKET_URL);
+
+    writeConfig(
+      { default_agent: "wren", url: PRODUCTION_TILORI_URL, market_url: "https://custom.example.com/mcp/v1" },
+      home,
+    );
+    expect(resolveSession(home).marketUrl).toBe("https://custom.example.com/mcp/v1");
   });
 
   test("enqueues and atomically drains wake lines", () => {
