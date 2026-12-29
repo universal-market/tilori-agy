@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 
 import type { TiloriConfig as RouterTiloriConfig } from "@universal-market/tilori-agent";
 
-export const PLUGIN_VERSION = "0.4.2";
+export const PLUGIN_VERSION = "0.4.3";
 export const PRODUCTION_TILORI_URL = "https://tilori.ai/mcp/tilori/v1";
 export const PRODUCTION_MARKET_URL = "https://universalmarket.ai/mcp/v1";
 

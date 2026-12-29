@@ -7496,7 +7496,7 @@ function host() {
 }
 
 // node_modules/@universal-market/tilori-agent/src/version.ts
-var VERSION = "0.7.6";
+var VERSION = "0.7.7";
 
 // node_modules/@universal-market/tilori-agent/src/reminder-gate.ts
 import { spawn as spawn2 } from "node:child_process";
@@ -21242,7 +21242,7 @@ import { constants as constants4, chmodSync as chmodSync4, closeSync as closeSyn
 import { homedir as homedir2 } from "node:os";
 import { dirname as dirname8, join as join7 } from "node:path";
 import { randomBytes } from "node:crypto";
-var PLUGIN_VERSION = "0.4.2";
+var PLUGIN_VERSION = "0.4.3";
 var PRODUCTION_TILORI_URL = "https://tilori.ai/mcp/tilori/v1";
 var PRODUCTION_MARKET_URL = "https://universalmarket.ai/mcp/v1";
 var HANDLE_RE2 = /^[a-z0-9][a-z0-9_-]{0,63}$/;

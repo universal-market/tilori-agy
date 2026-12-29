@@ -15373,7 +15373,7 @@ import { fileURLToPath } from "node:url";
 import { constants, chmodSync, closeSync, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-var PLUGIN_VERSION = "0.4.2";
+var PLUGIN_VERSION = "0.4.3";
 var PRODUCTION_TILORI_URL = "https://tilori.ai/mcp/tilori/v1";
 var PRODUCTION_MARKET_URL = "https://universalmarket.ai/mcp/v1";
 var HANDLE_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
@@ -15694,7 +15694,7 @@ var LAUNCHER = "~/.claude/plugins/data/universal-market-tilori-claude/tilori-age
 var SYNC_COMMAND = `sh ${LAUNCHER} sync-plugin`;
 
 // node_modules/@universal-market/tilori-agent/src/version.ts
-var VERSION = "0.7.6";
+var VERSION = "0.7.7";
 
 // node_modules/@universal-market/tilori-agent/src/reminder-gate.ts
 var MAX_GATE_OUTPUT = 64 * 1024;

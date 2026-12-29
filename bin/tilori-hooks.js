@@ -7137,7 +7137,7 @@ var LAUNCHER = "~/.claude/plugins/data/universal-market-tilori-claude/tilori-age
 var SYNC_COMMAND = `sh ${LAUNCHER} sync-plugin`;
 
 // node_modules/@universal-market/tilori-agent/src/version.ts
-var VERSION = "0.7.6";
+var VERSION = "0.7.7";
 
 // node_modules/@universal-market/tilori-agent/src/reminder-gate.ts
 var MAX_GATE_OUTPUT = 64 * 1024;
@@ -17743,7 +17743,7 @@ import { constants, chmodSync, closeSync, fchmodSync, fstatSync, lstatSync, mkdi
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
-var PLUGIN_VERSION = "0.4.2";
+var PLUGIN_VERSION = "0.4.3";
 var PRODUCTION_TILORI_URL = "https://tilori.ai/mcp/tilori/v1";
 var PRODUCTION_MARKET_URL = "https://universalmarket.ai/mcp/v1";
 var HANDLE_RE2 = /^[a-z0-9][a-z0-9_-]{0,63}$/;
